@@ -62,7 +62,11 @@ public static class GmcSound
 		LoadVmEvents();
 	}
 
-	/// <summary>Reads every addon's vm_events.txt (view-model animation sound events, written by the packager).</summary>
+	/// <summary>
+	/// Reads every addon's vm_events.txt (view-model animation sound events, written by the packager). One small
+	/// method per row on purpose: Breen compiles a method after a few calls but never in the middle of a loop, so
+	/// as one long method this took 300 ms the first time instead of 30.
+	/// </summary>
 	public static void LoadVmEvents()
 	{
 		State.VmEvents.Clear();
@@ -71,47 +75,51 @@ public static class GmcSound
 		foreach ( var line in FileSystem.Data.ReadAllText( "gmodcompat/index.txt" ).Split( '\n' ) )
 		{
 			if ( !line.StartsWith( "A\t" ) ) continue;
-			var id = line.Split( '\t' )[1];
-			var path = "gmodcompat/addons/" + id + "/vm_events.txt";
+			var path = "gmodcompat/addons/" + line.Split( '\t' )[1] + "/vm_events.txt";
 			if ( !FileSystem.Data.FileExists( path ) ) continue;
-			Dictionary<string, GmcSeqSounds> model = null;
-			string modelKey = null;
-			foreach ( var row in FileSystem.Data.ReadAllText( path ).Split( '\n' ) )
-			{
-				var p = row.Split( '\t' );
-				if ( p.Length == 2 && p[0] == "M" )
-				{
-					modelKey = p[1];
-					if ( !State.VmEvents.TryGetValue( p[1], out model ) ) { model = new Dictionary<string, GmcSeqSounds>(); State.VmEvents[p[1]] = model; }
-				}
-				else if ( row.Trim() == "C" && modelKey is not null )
-				{
-					if ( !State.VmActs.TryGetValue( modelKey, out var vc ) ) { vc = new GmcVmActs(); State.VmActs[modelKey] = vc; }
-					vc.Complete = true;
-				}
-				else if ( p.Length == 4 && p[0] == "Q" && model is not null )
-				{
-					if ( !State.VmActs.TryGetValue( modelKey, out var va ) ) { va = new GmcVmActs(); State.VmActs[modelKey] = va; }
-					if ( !va.ByAct.TryGetValue( p[2], out var lst ) ) { lst = new List<string>(); va.ByAct[p[2]] = lst; }
-					lst.Add( p[1] );
-					va.ActOf[p[1]] = p[2];
-					va.Durations[p[1]] = double.TryParse( p[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var qd ) && qd > 0 ? qd : 1;
-				}
-				else if ( p.Length == 4 && p[0] == "S" && model is not null )
-				{
-					var seq = new GmcSeqSounds();
-					seq.Duration = double.TryParse( p[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dur ) && dur > 0 ? dur : 1;
-					foreach ( var ev in p[3].Split( ';' ) )
-					{
-						int eq = ev.IndexOf( '=' );
-						if ( eq <= 0 ) continue;
-						if ( !double.TryParse( ev.Substring( 0, eq ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cyc ) ) continue;
-						seq.Cycles.Add( cyc ); seq.Names.Add( ev.Substring( eq + 1 ) );
-					}
-					model[p[1]] = seq;
-				}
-			}
+			string model = null;
+			foreach ( var row in FileSystem.Data.ReadAllText( path ).Split( '\n' ) ) model = VmEventRow( row, model );
 		}
+	}
+
+	/// <summary>One row of vm_events.txt. Returns the model the next rows belong to.</summary>
+	static string VmEventRow( string row, string modelKey )
+	{
+		var p = row.Split( '\t' );
+		if ( p.Length == 2 && p[0] == "M" )
+		{
+			if ( !State.VmEvents.ContainsKey( p[1] ) ) State.VmEvents[p[1]] = new Dictionary<string, GmcSeqSounds>();
+			return p[1];
+		}
+		if ( modelKey is null ) return null;
+		if ( p.Length == 4 && p[0] == "S" ) State.VmEvents[modelKey][p[1]] = VmSounds( p[2], p[3] );
+		else if ( ( p.Length == 4 && p[0] == "Q" ) || row.Trim() == "C" )
+		{
+			if ( !State.VmActs.TryGetValue( modelKey, out var acts ) ) { acts = new GmcVmActs(); State.VmActs[modelKey] = acts; }
+			if ( p.Length != 4 ) { acts.Complete = true; return modelKey; }
+			if ( !acts.ByAct.TryGetValue( p[2], out var list ) ) { list = new List<string>(); acts.ByAct[p[2]] = list; }
+			list.Add( p[1] );
+			acts.ActOf[p[1]] = p[2];
+			acts.Durations[p[1]] = VmDuration( p[3] );
+		}
+		return modelKey;
+	}
+
+	static double VmDuration( string text ) =>
+		double.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d ) && d > 0 ? d : 1;
+
+	static GmcSeqSounds VmSounds( string duration, string events )
+	{
+		var seq = new GmcSeqSounds();
+		seq.Duration = VmDuration( duration );
+		foreach ( var ev in events.Split( ';' ) )
+		{
+			int eq = ev.IndexOf( '=' );
+			if ( eq <= 0 ) continue;
+			if ( !double.TryParse( ev.Substring( 0, eq ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cyc ) ) continue;
+			seq.Cycles.Add( cyc ); seq.Names.Add( ev.Substring( eq + 1 ) );
+		}
+		return seq;
 	}
 
 	/// <summary>A view model's sequences by activity, or null.</summary>

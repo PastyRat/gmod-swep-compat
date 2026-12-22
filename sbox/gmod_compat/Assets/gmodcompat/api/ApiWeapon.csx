@@ -30,6 +30,9 @@ public sealed class GmcSwepInst
 	public int SeqActivity;
 	public double SeqStart;             // CurTime it started
 	public bool ByName;                 // the last clip was played by sequence name (not by a mount method)
+	public string BodyLast;             // the holder's last body gesture and when, so one shot doesn't start it twice
+	public double BodyAt;
+	public bool ShellReload, MountReload;   // inside RELOAD_START ... RELOAD_FINISH; a whole reload the mount plays and holds
 	public int Skin, VmSkin;            // ent:SetSkin / vm:SetSkin (Source skins = the mount's "Skin N" material groups)
 	public int VmClipNext;
 	public bool Errored;                // a Lua error in this weapon was reported already
@@ -96,7 +99,7 @@ public static class GmcWeapons
 	public const int PGetShootPos = 650, PGetAimVector = 651, PViewPunch = 652, PFireBullets = 653, PGetAmmoCount = 654, PRemoveAmmo = 655, PGiveAmmo = 656,
 		PSetAmmo = 657, PGetActiveWeapon = 658, PKeyDown = 659, PKeyPressed = 660, PKeyReleased = 661, PGetEyeTrace = 662, PStub = 663, PGive = 664,
 		PStripWeapons = 665, PCrouching = 666, PGetViewModel = 667, PGetWeapons = 668, PHasWeapon = 669, PGetWeapon = 670, PSelectWeapon = 671, PNoop = 672,
-		PEyeAngles = 673, PSetEyeAngles = 674, PGetWeaponCount = 675, PFalse = 677, PZero = 678, PTrue = 679, PUniqueID = 680, PEmit = 681, PDuration = 682, PStripWeapon = 683, PVmLookup = 684, PVmPlay = 685, PKill = 686, PVmGetSeq = 687, PVmSeqAct = 688, PVmValid = 689, PVmSetSkin = 690, PVmGetSkin = 691, PVmGetModel = 692, PVmGetMaterial = 693, PSprinting = 694, PVmPose = 695, PVmAttachment = 696, PVmCycle = 697;
+		PEyeAngles = 673, PSetEyeAngles = 674, PGetWeaponCount = 675, PGesture = 676, PFalse = 677, PZero = 678, PTrue = 679, PUniqueID = 680, PEmit = 681, PDuration = 682, PStripWeapon = 683, PVmLookup = 684, PVmPlay = 685, PKill = 686, PVmGetSeq = 687, PVmSeqAct = 688, PVmValid = 689, PVmSetSkin = 690, PVmGetSkin = 691, PVmGetModel = 692, PVmGetMaterial = 693, PSprinting = 694, PVmPose = 695, PVmAttachment = 696, PVmCycle = 697;
 
 	static void F( LuaTable t, LuaEnv env, string name, int id ) => t.RawSet( name, new GmcNative( env, id, name ) );
 	static object[] R( object v ) => new object[] { v };
@@ -144,7 +147,8 @@ public static class GmcWeapons
 			F( PlayerMethods, env, "Crouching", PCrouching ); F( PlayerMethods, env, "IsSprinting", PSprinting ); F( PlayerMethods, env, "GetViewModel", PGetViewModel ); F( PlayerMethods, env, "GetWeapons", PGetWeapons );
 			F( PlayerMethods, env, "HasWeapon", PHasWeapon ); F( PlayerMethods, env, "GetWeapon", PGetWeapon ); F( PlayerMethods, env, "SelectWeapon", PSelectWeapon );
 			F( PlayerMethods, env, "EyeAngles", PEyeAngles ); F( PlayerMethods, env, "GetWeaponCount", PGetWeaponCount ); F( PlayerMethods, env, "SetEyeAngles", PSetEyeAngles );
-			string[] noops = { "MuzzleFlash", "DoAttackEvent", "DoSecondaryAttack", "DoReloadEvent", "DoCustomAnimEvent", "LagCompensation", "SetFOV", "DoAnimationEvent", "SetAnimation", "PrintMessage", "ChatPrint", "SetAmmoWeaponSlot",
+			foreach ( var n in new[] { "SetAnimation", "DoAttackEvent", "DoSecondaryAttack", "DoReloadEvent" } ) F( PlayerMethods, env, n, PGesture );
+			string[] noops = { "MuzzleFlash", "DoCustomAnimEvent", "LagCompensation", "SetFOV", "DoAnimationEvent", "PrintMessage", "ChatPrint", "SetAmmoWeaponSlot",
 				"DrawViewModel", "DrawWorldModel", "AnimRestartGesture", "AnimResetGestureSlot", "RestartGesture", "SetViewPunchAngles", "SetViewPunchVelocity",
 				"ShouldDropWeapon", "SetCanZoom", "SetDSP", "ScreenFade", "SendLua", "ResetHull", "SetHull", "SetHullDuck", "SetStepSize", "SetCrouchedWalkSpeed",
 				"SetRunSpeed", "SetWalkSpeed", "SetJumpPower", "SetSlowWalkSpeed", "SetLadderClimbSpeed", "SetMaxSpeed", "AddFrags", "AddDeaths", "SetNoTarget", "DropWeapon",
@@ -347,6 +351,9 @@ public static class GmcWeapons
 		if ( w.UsesClips != clips ) w.UsesClips = clips;
 		if ( clips && w.ClipMaxSize != w.LuaClipSize ) w.ClipMaxSize = w.LuaClipSize;
 		if ( w.AutoReload ) w.AutoReload = false;
+		// The mount stretches reload clips to these; at 0 they run at their own speed, which is what Lua times itself by.
+		if ( w.ReloadTime != 0f ) w.ReloadTime = 0f;
+		if ( w.ReloadStartTime != 0f ) w.ReloadStartTime = 0f;
 	}
 
 	/// <summary>Finishes a reload that has run its course. Called every frame by LuaSwep.</summary>
@@ -354,6 +361,7 @@ public static class GmcWeapons
 	{
 		if ( !s.Reloading || Now() < s.ReloadEnd ) return;
 		s.Reloading = false;
+		if ( s.MountReload ) { s.MountReload = false; GmcSwep.PlayView( s, null, "ACT_VM_RELOAD_FINISH" ); }     // or it holds the last frame
 		var go = OwnerGo( s );
 		var p = Sub( s, "Primary" );
 		double size = Field( p, "ClipSize", -1 );
@@ -535,6 +543,15 @@ public static class GmcWeapons
 	static object[] PlayerFn( GmcNative f, int id, object[] a )
 	{
 		if ( id == PNoop ) return LuaOps.Empty;
+		if ( id == PGesture )
+		{
+			// ply:SetAnimation( PLAYER_ATTACK1 = 5 / PLAYER_RELOAD = 7 ), DoAttackEvent(), DoReloadEvent(): what others see the body do.
+			int anim = f.FnName == "SetAnimation" ? (int)GmcMath.Num( a, 1 ) : f.FnName == "DoReloadEvent" ? 7 : 5;
+			var held = LuaOps.At( a, 0 ) is LuaEntity he && he.Alive ? he.Go.Components.Get<PlayerInventory>()?.ActiveWeapon as LuaSwep : null;
+			var hs = held is null ? null : GmcSwep.Inst( held );
+			if ( hs is not null && ( anim == 5 || anim == 7 ) ) GmcSwep.Body( hs, anim == 7 ? "b_reload" : "b_attack" );
+			return LuaOps.Empty;
+		}
 		if ( id == PFalse ) return R( LuaOps.False );
 		if ( id == PTrue ) return R( LuaOps.True );
 		if ( id == PZero ) return R( f.FnName == "GetWalkSpeed" ? 200.0 : f.FnName == "GetRunSpeed" ? 400.0 : f.FnName == "GetJumpPower" ? 200.0 : f.FnName == "GetFOV" ? 90.0 : 0.0 );

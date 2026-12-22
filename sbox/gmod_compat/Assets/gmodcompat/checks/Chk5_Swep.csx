@@ -683,3 +683,172 @@ public static class GmcLookCheck
 		return t.Position.x.ToString( "F3" ) + "," + t.Position.y.ToString( "F3" ) + "," + t.Position.z.ToString( "F3" );
 	}
 }
+
+/// <summary>One weapon clip as it was seen on the view model.</summary>
+public sealed class GmcVmClip
+{
+	public string Name = "";
+	public double At;
+	public float Moved;         // the furthest any bone got from where it was when the clip began
+	public Transform[] From;
+}
+
+public sealed class GmcVmRun
+{
+	public readonly List<LuaSwep> Todo = new();
+	public readonly List<string> Results = new();
+	public readonly List<GmcVmClip> Clips = new();
+	public readonly List<string> Wrong = new();
+	public readonly List<string> Names = new();     // Sweep: the sequences still to play
+	public int Index = -1, Step, Played, Still, NotShown;
+	public double T0, SeqStart, AskedAt;
+	public string Asked = "", StillNames = "", NotShownNames = "";
+	public readonly float[] Body = new float[5];     // per step: how far the holder's right hand moved in third person
+	public Vector3 HandFrom;
+	public int HandStep = -1;
+	public bool Running, Sweep;
+}
+
+/// <summary>
+/// View-model animations, from scene data. Start( prefix ) takes every held Lua weapon through draw, attack, second attack and
+/// reload, and reports which clips ran, whether they moved bones, and where the running clip isn't the one Lua asked for.
+/// StartSweep( prefix ) plays every sequence of the weapons' models by name. Each weapon is announced in the log
+/// ("[gmcvm] class"), so engine messages (AnimGraph2 ...) can be counted per weapon.
+/// </summary>
+public sealed class GmcVmTester : Component
+{
+	public static readonly GmcVmRun Run = new();
+
+	public static string Start( string prefix ) => Begin( prefix, false );
+	public static string StartSweep( string prefix ) => Begin( prefix, true );
+
+	static string Begin( string prefix, bool sweep )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		if ( player is null ) return "no player";
+		var r = Run;
+		r.Todo.Clear(); r.Results.Clear();
+		r.Index = -1; r.Step = 0; r.Running = true; r.Sweep = sweep;
+		foreach ( var part in prefix.Split( ',' ) )
+			foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) )
+				if ( s.LuaClass.StartsWith( part ) && !s.LuaClass.Contains( "suicide" ) && !r.Todo.Contains( s ) ) r.Todo.Add( s );
+		if ( player.GameObject.Components.Get<GmcVmTester>() is null ) player.GameObject.Components.Create<GmcVmTester>();
+		return "testing " + r.Todo.Count + " weapons";
+	}
+
+	public static string Report() => ( Run.Running ? "running " + ( Run.Index + 1 ) + "/" + Run.Todo.Count : "done" ) + "\n" + string.Join( "\n", Run.Results );
+
+	static void Finish( GmcVmRun r )
+	{
+		var cls = r.Todo[r.Index].IsValid() ? r.Todo[r.Index].LuaClass : "(removed itself)";
+		if ( r.Sweep ) r.Results.Add( cls + ": played=" + r.Played + " still=" + r.Still + " [" + r.StillNames.Trim() + "] notshown=" + r.NotShown + " [" + r.NotShownNames.Trim() + "]" );
+		else r.Results.Add( cls + ": " + string.Join( " ", r.Clips.Select( c => c.Name + "@" + c.At.ToString( "F1" ) + "(" + c.Moved.ToString( "F1" ) + ")" ) )
+			+ " | body " + r.Todo[r.Index].HoldType + " draw=" + r.Body[1].ToString( "F1" ) + " attack=" + r.Body[2].ToString( "F1" ) + " attack2=" + r.Body[3].ToString( "F1" ) + " reload=" + r.Body[4].ToString( "F1" )
+			+ ( r.Wrong.Count > 0 ? " | ASKED/PLAYED " + string.Join( " ", r.Wrong ) : "" ) );
+	}
+
+	protected override void OnUpdate()
+	{
+		var r = Run;
+		if ( !r.Running ) return;
+		var player = GetComponent<Player>();
+		player.Health = 100000;
+		double now = Time.Now;
+		if ( r.Step == 0 )
+		{
+			GmcWeapons.State.ForceAttack1 = false; GmcWeapons.State.ForceAttack2 = false;
+			r.Index++;
+			if ( r.Index >= r.Todo.Count ) { r.Running = false; player.Health = player.MaxHealth; Log.Info( "[gmcvm] end" ); return; }
+			r.Clips.Clear(); r.Wrong.Clear(); r.Names.Clear(); r.SeqStart = 0; r.Asked = "";
+			for ( int i = 0; i < 5; i++ ) r.Body[i] = 0;
+			r.HandStep = -1;
+			r.Played = 0; r.Still = 0; r.NotShown = 0; r.StillNames = ""; r.NotShownNames = "";
+			var next = r.Todo[r.Index];
+			if ( !next.IsValid() ) return;
+			Log.Info( "[gmcvm] " + next.LuaClass );
+			var inv = GetComponent<PlayerInventory>();
+			if ( inv.ActiveWeapon != next ) inv.SwitchWeapon( next );
+			r.T0 = now; r.Step = 1;
+			return;
+		}
+		var w = r.Todo[r.Index];
+		var inst = w.IsValid() ? GmcSwep.Inst( w ) : null;
+		if ( inst is null || inst.Ent is null ) { Finish( r ); r.Step = 0; return; }
+		double t = now - r.T0;
+		var vm = inst.Vm is not null && inst.Vm.IsValid() ? inst.Vm : null;
+		if ( vm is not null ) Watch( r, inst, vm, now );
+		if ( r.Sweep ) { SweepStep( r, inst, vm, now, t ); return; }
+		var holder = GetComponent<PlayerController>()?.Renderer;
+		if ( holder is not null && r.Step < 5 && holder.TryGetBoneTransform( "hand_R", out var hand ) )
+		{
+			var at = holder.WorldTransform.PointToLocal( hand.Position );
+			if ( r.HandStep != r.Step ) { r.HandStep = r.Step; r.HandFrom = at; }
+			r.Body[r.Step] = Math.Max( r.Body[r.Step], ( at - r.HandFrom ).Length );
+		}
+
+		if ( r.Step == 1 && t > 6.0 ) { GmcWeapons.State.ForceAttack1 = true; r.Step = 2; r.T0 = now; }
+		else if ( r.Step == 2 && t > 0.5 ) { GmcWeapons.State.ForceAttack1 = false; if ( t > 2.5 ) { GmcWeapons.State.ForceAttack2 = true; r.Step = 3; r.T0 = now; } }
+		else if ( r.Step == 3 && t > 0.3 ) { GmcWeapons.State.ForceAttack2 = false; if ( t > 2.5 ) { r.Step = 4; r.T0 = now; } }
+		else if ( r.Step == 4 )
+		{
+			if ( t < 0.2 ) GmcWeapons.CallSwep( inst, "Reload", null );
+			if ( t > 6.0 ) { Finish( r ); r.Step = 0; }
+		}
+	}
+
+	static void Watch( GmcVmRun r, GmcSwepInst inst, Source1.ViewModel vm, double now )
+	{
+		var body = vm.Renderer as SkinnedModelRenderer;
+		var cur = "" + TypeLibrary.GetPropertyValue( vm, "Current" );
+		if ( cur == "" || body is null ) return;
+		var clip = r.Clips.Count > 0 ? r.Clips[r.Clips.Count - 1] : null;
+		if ( clip is null || clip.Name != cur )
+		{
+			if ( r.Clips.Count >= 60 ) return;
+			clip = new GmcVmClip { Name = cur, At = now - r.T0 + r.Step * 100 };      // hundreds: the step (1 draw, 2 attack, 3 second attack, 4 reload)
+			r.Clips.Add( clip );
+		}
+		var bones = body.GetBoneTransforms( false );
+		if ( clip.From is null ) clip.From = bones;
+		for ( int i = 0; i < bones.Length && i < clip.From.Length; i++ )
+		{
+			float d = ( bones[i].Position - clip.From[i].Position ).Length + bones[i].Rotation.Distance( clip.From[i].Rotation ) * 0.1f;
+			if ( d > clip.Moved ) clip.Moved = d;
+		}
+		// The clip Lua asked for has to be the one running shortly after.
+		if ( r.Sweep || inst.SeqName == "" ) return;
+		if ( inst.SeqStart != r.SeqStart ) { r.SeqStart = inst.SeqStart; r.Asked = inst.SeqName; r.AskedAt = now; }
+		else if ( r.Asked != "" && now - r.AskedAt > 0.04 )
+		{
+			if ( !string.Equals( r.Asked, cur, StringComparison.OrdinalIgnoreCase ) && r.Wrong.Count < 30 ) r.Wrong.Add( r.Asked + "/" + cur );
+			r.Asked = "";
+		}
+	}
+
+	static void SweepStep( GmcVmRun r, GmcSwepInst inst, Source1.ViewModel vm, double now, double t )
+	{
+		if ( r.Step == 1 )
+		{
+			if ( t < 1.5 || vm is null ) { if ( t > 6 ) { r.Results.Add( inst.ClassName + ": no view model" ); r.Step = 0; } return; }
+			var acts = GmcSound.VmActs( GmcSwep.VmKey( inst ) );
+			if ( acts is not null ) r.Names.AddRange( acts.Durations.Keys );
+			r.Step = 2; r.T0 = now - 10;
+			return;
+		}
+		if ( t < 0.45 ) return;
+		if ( r.Asked != "" )
+		{
+			GmcVmClip seen = null;
+			foreach ( var c in r.Clips ) if ( string.Equals( c.Name, r.Asked, StringComparison.OrdinalIgnoreCase ) ) seen = c;
+			r.Played++;
+			if ( seen is null ) { r.NotShown++; r.NotShownNames += " " + r.Asked; }
+			else if ( seen.Moved < 0.002f ) { r.Still++; r.StillNames += " " + r.Asked; }
+		}
+		if ( r.Names.Count == 0 || vm is null ) { Finish( r ); r.Step = 0; return; }
+		r.Asked = r.Names[r.Names.Count - 1];
+		r.Names.RemoveAt( r.Names.Count - 1 );
+		r.Clips.Clear();
+		vm.OnThrow( r.Asked );
+		r.T0 = now;
+	}
+}

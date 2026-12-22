@@ -206,8 +206,22 @@ public static class GmcApi
 
 	public static void Install( LuaEnv env )
 	{
-		LoadLuaFiles();
-		BuildMetas( env );
+		for ( int i = 0; i < 6; i++ ) InstallPart( env, i );
+	}
+
+	/// <summary>Install in six parts (0-5, in this order), so the loader can give each its own frame.</summary>
+	public static void InstallPart( LuaEnv env, int part )
+	{
+		if ( part == 0 ) { LoadLuaFiles(); BuildMetas( env ); }
+		else if ( part == 1 ) InstallGlobals( env );
+		else if ( part == 2 ) InstallLibs( env );
+		else if ( part == 3 ) { GmcConstants.Install( env ); GmcActs.Install( env ); InstallConVars( env ); }
+		else if ( part == 4 ) GmcWorld.Install( env );
+		else if ( part == 5 ) GmcSound.Install( env );
+	}
+
+	static void InstallGlobals( LuaEnv env )
+	{
 		var g = env.G;
 		var api = State.For( env );
 		F( g, env, "Vector", VecNew ); F( g, env, "Angle", AngNew ); F( g, env, "Color", ColNew ); F( g, env, "ColorAlpha", ColAlpha );
@@ -249,6 +263,11 @@ public static class GmcApi
 			new[] { "AddParticles", "AddDecal", "AddAmmoType", "SetGlobalState", "SetGlobalCounter", "SetTimeScale", "CleanUpMap", "BuildAmmoTypes", "LoadNextMap", "RemoveRagdolls", "KickID", "StopSound" } };
 		for ( int li = 0; li < libs.Length; li++ )
 			foreach ( var n in libNames[li] ) F( Lib( env, libs[li] ), env, n, NoopFn );
+	}
+
+	static void InstallLibs( LuaEnv env )
+	{
+		var g = env.G;
 		F( Lib( env, "game" ), env, "ConsoleCommand", ConsoleCommandFn );
 		F( Lib( env, "game" ), env, "SinglePlayer", FalseFn );
 		F( Lib( env, "game" ), env, "IsDedicated", FalseFn );
@@ -269,9 +288,10 @@ public static class GmcApi
 		var file = (LuaTable)g.RawGetStr( "file" );
 		foreach ( var n in new[] { "Find", "Exists", "IsDir", "Read", "Size", "Time", "Write", "Append", "Delete", "CreateDir" } ) F( file, env, n, FileFindFn );
 		F( Lib( env, "util" ), env, "Effect", StubFn );
+	}
 
-		GmcConstants.Install( env );
-		GmcActs.Install( env );
+	static void InstallConVars( LuaEnv env )
+	{
 		foreach ( var pair in EngineConVars.Split( ' ' ) )
 		{
 			int eq = pair.IndexOf( '=' );
@@ -281,8 +301,6 @@ public static class GmcApi
 		var system = Lib( env, "system" );
 		F( system, env, "IsWindows", TrueFn ); F( system, env, "IsLinux", FalseFn ); F( system, env, "IsOSX", FalseFn );
 		F( system, env, "HasFocus", TrueFn ); F( system, env, "IsWindowed", TrueFn );
-		GmcWorld.Install( env );
-		GmcSound.Install( env );
 	}
 
 	/// <summary>Libraries addons call but that only matter on a real GMod (UI, drawing, sql, file...): every function is a logged no-op.</summary>

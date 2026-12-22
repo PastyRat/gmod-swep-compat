@@ -33,6 +33,16 @@ public sealed class GmcNative : LuaFunction
 
 	public override string Name => FnName;
 
+	// isstring, isnumber, isbool, isfunction and istable without the trip through Dispatch (10-20 us): Lua code that
+	// walks tables calls them for every field. The ids are literals on purpose (see LuaBuiltin); they match GmcApi's.
+	public override object Invoke1( object a )
+	{
+		if ( Id < 105 || Id > 109 ) return InvokeN( new object[] { a } );
+		LuaOps.S.Multi = null;
+		bool yes = Id == 109 ? a is LuaTable : Id == 105 ? a is string : Id == 106 ? a is double : Id == 107 ? a is bool : a is LuaFunction;
+		return yes ? LuaOps.True : LuaOps.False;
+	}
+
 	public override object InvokeN( object[] args ) => LuaOps.Ret( GmcApi.Dispatch( this, args ) );
 }
 

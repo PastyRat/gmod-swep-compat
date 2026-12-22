@@ -6,8 +6,9 @@ Ticking an addon and clicking Apply translates its Lua to C# and puts the result
 folder; unticking removes it. Then, in Sandbox, spawn "GMod Compat Loader" (spawn menu > Entities >
 GMod Compat) once per game and your addons start.
 
-Nothing is written to Garry's Mod or the Workshop folders. Models, materials and sounds come from
-s&box's own Garry's Mod mount, which already reads your Workshop downloads.
+Models, materials and sounds come from s&box's own Garry's Mod mount, which only reads GMod's
+garrysmod/cache/workshop folder: addons that aren't there get a hard link in it (gmod_addons.mount_link),
+removed again with the addon. The Workshop folders are never changed.
 """
 
 import queue

@@ -19,6 +19,51 @@ public static class GmcLoaderCheck
 		return "phase=" + b.Phase + " ran=" + b.Ran + " errors=" + b.Errors.Count + " registered=" + b.Registered.Count + " log=" + string.Join( " / ", b.Log ) + "\n" + string.Join( "\n", lines );
 	}
 
+	/// <summary>How long each loading phase took, its worst frame, and every single step over 50 ms.</summary>
+	public static string Timing()
+	{
+		var b = GmcState.Box;
+		return string.Join( "\n", b.Timing ) + "\nsteps over 50 ms:\n" + string.Join( "\n", b.Clock.Slowest );
+	}
+
+	/// <summary>Compares the C# weapons.Get and table.Copy with GMod's own Lua ones, for some of the registered classes.</summary>
+	public static string CompareClasses( int start, int count )
+	{
+		var env = GmcState.Box.ServerEnv;
+		if ( ( env.GetGlobal( "weapons" ) as LuaTable )?.RawGetStr( "Get" ) is not GmcWeaponGetFn get ) return "weapons.Get is not ours";
+		if ( ( env.GetGlobal( "table" ) as LuaTable )?.RawGetStr( "Copy" ) is not GmcTableCopyFn copy ) return "table.Copy is not ours";
+		int same = 0;
+		var bad = "";
+		for ( int i = start; i < start + count && i < GmcWeapons.State.AllClasses.Count; i++ )
+		{
+			var cls = GmcWeapons.State.AllClasses[i];
+			var mine = LuaOps.Call1( get, cls );
+			var d = Difference( mine, LuaOps.Call1( get.Stock(), cls ), 0 );
+			if ( d == "" ) d = Difference( LuaOps.Call1( copy, mine ), LuaOps.Call1( copy.Stock(), mine ), 0 );
+			if ( d == "" ) same++; else bad += "\n" + cls + ": " + d;
+		}
+		return same + " same" + bad;
+	}
+
+	/// <summary>The first difference between two values (tables by content, in order), or "".</summary>
+	static string Difference( object a, object b, int depth )
+	{
+		if ( a is not LuaTable x || b is not LuaTable y ) return LuaOps.Eq( a, b ) || ( a is null && b is null ) ? "" : LuaOps.ToStringRaw( a ) + " / " + LuaOps.ToStringRaw( b );
+		if ( x == y ) return "";
+		if ( x.Meta != y.Meta ) return "metatable";
+		if ( depth > 8 ) return "";
+		int p = -1, q = -1;
+		while ( true )
+		{
+			p = x.NextPosition( p );
+			q = y.NextPosition( q );
+			if ( p < 0 || q < 0 ) return p == q ? "" : "number of keys";
+			if ( !LuaOps.Eq( x.KeyAt( p ), y.KeyAt( q ) ) ) return "key " + LuaOps.ToStringRaw( x.KeyAt( p ) ) + " / " + LuaOps.ToStringRaw( y.KeyAt( q ) );
+			var d = Difference( x.ValueAt( p ), y.ValueAt( q ), depth + 1 );
+			if ( d != "" ) return LuaOps.ToStringRaw( x.KeyAt( p ) ) + "." + d;
+		}
+	}
+
 	public static string Status()
 	{
 		var b = GmcState.Box;

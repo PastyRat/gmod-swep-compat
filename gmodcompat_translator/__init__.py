@@ -8,4 +8,4 @@ runtime) a Lua string is a Python/C# string whose characters are single bytes (0
 source files are decoded as latin-1 and `#s`, string.byte and friends keep GMod's byte semantics.
 """
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"

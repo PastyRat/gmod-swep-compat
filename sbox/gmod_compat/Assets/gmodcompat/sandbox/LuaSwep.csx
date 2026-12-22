@@ -430,18 +430,22 @@ public static class GmcSwep
 			inst.ByName = false;
 			return length;
 		}
-		bool byName = name.Contains( "HIT" ) || name.Contains( "MISS" ) || name.Contains( "SWING" );
-		// Throws: the mount guesses the clip from usual names ("throw", "pullpin"); the model's table has the right one.
-		byName = byName || name.Contains( "THROW" ) || name.Contains( "PULLBACK" ) || name.Contains( "PULLPIN" ) || name.Contains( "HAULBACK" ) || name.Contains( "SECONDARYATTACK" );
-		// Melee swings (the mount's OnAttack plays a gun's fire clip) and activities the mount has no method for
-		// (inspect = ACT_VM_IDLE_LOWERED, FIDGET, ...) play the model's own sequence by name.
-		if ( pick is not null && ( byName || !MountActivity( null, null, name, false ) ) )
+		// The model's table has the exact sequence, so it plays by name. The mount's methods only guess one: they play the plain
+		// clip for a silenced, scoped or last-round activity, add a pump of their own after a shot, and hold the last frame of a
+		// reload until told it is over. Only a shell-by-shell reload is theirs, because that hold is what joins the inserts.
+		bool shells = name.Contains( "RELOAD_START" ) || name.Contains( "RELOAD_FINISH" ) || name.Contains( "RELOAD_END" )
+			|| inst.ShellReload && name.Contains( "RELOAD" );
+		if ( name.Contains( "RELOAD_START" ) ) inst.ShellReload = true;
+		else if ( !shells || !name.EndsWith( "RELOAD" ) ) inst.ShellReload = false;
+		inst.MountReload = false;
+		if ( pick is not null && !shells )
 		{
-			PlayView( inst, pick, null );
+			PlayView( inst, pick, name );
 			inst.ByName = true;
 			return length;
 		}
 		inst.ByName = false;
+		inst.MountReload = !shells && name.Contains( "RELOAD" );
 		PlayView( inst, null, name );
 		return length;
 	}
@@ -450,8 +454,18 @@ public static class GmcSwep
 	static void Gesture( GmcSwepInst inst, string name )
 	{
 		if ( inst.Swep is null || !inst.Swep.IsValid() || OwnerMissing( inst ) ) return;
-		if ( name.Contains( "RELOAD" ) && !name.Contains( "FINISH" ) && !name.Contains( "END" ) ) inst.Swep.NetBody( "b_reload" );
-		else if ( name.Contains( "ATTACK" ) || name.Contains( "HIT" ) || name.Contains( "MISS" ) || name.Contains( "SWING" ) || name.Contains( "THROW" ) ) inst.Swep.NetBody( "b_attack" );
+		if ( name.Contains( "RELOAD" ) && !name.Contains( "FINISH" ) && !name.Contains( "END" ) ) Body( inst, "b_reload" );
+		else if ( name.Contains( "ATTACK" ) || name.Contains( "HIT" ) || name.Contains( "MISS" ) || name.Contains( "SWING" ) || name.Contains( "THROW" ) ) Body( inst, "b_attack" );
+	}
+
+	/// <summary>A gesture of the holder's body, once: addons ask for it both through the view-model activity and ply:SetAnimation().</summary>
+	public static void Body( GmcSwepInst inst, string trigger )
+	{
+		double now = GmcApi.State.Now;
+		if ( inst.BodyLast == trigger && now >= inst.BodyAt && now - inst.BodyAt < 0.03 ) return;
+		inst.BodyLast = trigger;
+		inst.BodyAt = now;
+		inst.Swep.NetBody( trigger );
 	}
 
 	static bool OwnerMissing( GmcSwepInst inst ) => GmcWeapons.OwnerGo( inst ) is null;
@@ -1057,6 +1071,10 @@ public static class GmcLooks
 					vm.ReplaceHands = false;          // keep the model's own hands
 					vm.Renderer = r;
 					vm.MuzzleAttachment = "1";        // Source view models: attachment 1 is the muzzle
+					// The mount builds the animation graph from the clips it picks itself; any other sequence played by name
+					// has no node in it ("AnimGraph2 ID selector: failed to select a valid option") and the model stands
+					// still. This adds every sequence with an activity, and must be set before the first update builds it.
+					vm.AdditionalActivityPrefix = "ACT_";
 					look.Vm = vm;
 					vm.OnDeploy();
 					if ( look.WaitClip is not null && Time.Now - look.WaitFrom < 1f ) PlayOn( look, look.WaitClip, look.WaitAct );
@@ -1084,7 +1102,7 @@ public static class GmcLooks
 
 	// ---- animations and effects ------------------------------------------------------------
 
-	/// <summary>Plays a view-model clip on this machine: by sequence name, or by activity through the mount's own methods.</summary>
+	/// <summary>Plays a view-model clip on this machine: by sequence name (act then only says what it is for), or by activity through the mount's own methods.</summary>
 	public static void Play( LuaSwep w, string clip, string act )
 	{
 		var look = Of( w );
@@ -1094,7 +1112,12 @@ public static class GmcLooks
 
 	static void PlayOn( GmcLook look, string clip, string act )
 	{
-		if ( clip is not null && clip != "" ) look.Vm.OnThrow( clip );
+		if ( clip is not null && clip != "" )
+		{
+			// Something else interrupts a shell-by-shell reload: the mount would keep holding for the next shell.
+			if ( look.ShellReload && act is not null && act != "" ) { look.ShellReload = false; look.Vm.OnReloadCancel(); }
+			look.Vm.OnThrow( clip );
+		}
 		else if ( act is not null && act != "" ) GmcSwep.MountActivity( look, look.Vm, act, true );
 	}
 

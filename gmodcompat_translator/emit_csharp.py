@@ -26,6 +26,7 @@ from .numtypes import is_num, infer
 from .scope import resolve
 
 ARITH = {"+": "Add", "-": "Sub", "*": "Mul", "/": "Div", "%": "Mod", "^": "Pow"}
+PART_WEIGHT = 800  # AST nodes per method of a big main chunk (see FunctionEmitter.body_parts)
 MAX_DEPTH = 200     # Lua call depth before "stack overflow"; keep in step with LuaOps.MaxDepth
 NUM_COMPARE = {"==": "==", "~=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 COMPARE = {"==": "Eq", "~=": "Neq", "<": "Lt", "<=": "Le", ">": "Gt", ">=": "Ge"}
@@ -114,6 +115,13 @@ class GotoPlan:
         self.kind, self.loop, self.wrapper = kind, loop, wrapper
 
 
+# Members of a main chunk's class, for code that runs once (FunctionEmitter.run_once). In the class itself, so that
+# packages don't need a newer runtime than the one that reads them.
+SMALL_HELPERS = (
+    "\tstatic LuaFunction Fn( object f ) => f is LuaFunction fn ? fn : LuaOps.Callable( f );\n"
+    "\tobject G( string name ) => env.G.SlotFor( name ).Value ?? env.GlobalMiss( name );\n")
+
+
 class FunctionEmitter:
     """Emits one Lua function (or the main chunk) as a C# class."""
 
@@ -139,6 +147,9 @@ class FunctionEmitter:
         self.fixed_arity = node is not None and not node.is_vararg and nparams <= 3
         self.nparams = nparams
         self.predeclared = set()               # repeat-body locals declared ahead of their statement
+        self.uses_small = False                # calls the small helpers Fn / G (SMALL_HELPERS)
+        self.parts = None                      # big main chunk: (lines, max_temps, uses_ex, uses_rv) per method
+        self.part_locals = []                  # ... and its top-level locals, which are fields then
 
     # -- output helpers ------------------------------------------------------------------------
 
@@ -149,6 +160,12 @@ class FunctionEmitter:
         if line != self.last_line and line is not None:
             self.out(f"ln = {line};")
             self.last_line = line
+
+    @property
+    def run_once(self):
+        """Code of the main chunk outside loops runs once, so it is emitted small instead of fast: it is over a
+        third of all generated code, and Breen's compile time on first run grows with the size."""
+        return self.node is None and not self.lua_loops
 
     def temp(self):
         name = f"t{self.temps}"
@@ -220,6 +237,9 @@ class FunctionEmitter:
         if t is A.Name:
             if e.var is None:
                 name = cs_string(e.name)
+                if self.run_once:
+                    self.uses_small = True
+                    return f"G( {name} )"
                 return f"( ( {self.global_slot(e.name)} ??= env.G.SlotFor( {name} ) ).Value ?? env.GlobalMiss( {name} ) )"
             return self.read_var(e.var)
         if t is A.Index:
@@ -322,8 +342,12 @@ class FunctionEmitter:
         ( ( t = f ) is LuaFunction fn ? fn : LuaOps.Callable( t ) ).Invoke1( a )."""
         fixed = not (e.args and A.is_multi(e.args[-1]))
         if type(e) is A.Call:
-            tmp, pv = self.temp(), self.pattern_var("cf")
-            target = f"( ( {tmp} = {self.expr(e.func)} ) is LuaFunction {pv} ? {pv} : LuaOps.Callable( {tmp} ) )"
+            if self.run_once:
+                self.uses_small = True
+                target = f"Fn( {self.expr(e.func)} )"
+            else:
+                tmp, pv = self.temp(), self.pattern_var("cf")
+                target = f"( ( {tmp} = {self.expr(e.func)} ) is LuaFunction {pv} ? {pv} : LuaOps.Callable( {tmp} ) )"
             if fixed and len(e.args) <= 3:
                 if not e.args:
                     return f"{target}.Invoke0()"
@@ -756,6 +780,8 @@ class FunctionEmitter:
             self.store(target, n)
 
     def ret(self, s):
+        if self.parts is not None:
+            self.out("done = true;")
         # Calling convention: return the first result; set LuaOps.S.Multi to Empty (none),
         # null (exactly one) or the whole array (several). Values are computed before Multi is
         # set, since computing them may call functions that set it.
@@ -876,6 +902,35 @@ class FunctionEmitter:
 
     # -- whole function ------------------------------------------------------------------------
 
+    def body_parts(self):
+        """Splits a big main chunk into several methods, each run by RunPart. Breen compiles a method when it
+        is first called, in one go, so a sound list of 180 entries used to stop the game for most of a second;
+        the loader runs the parts in separate frames. False if the chunk is small or can't be split."""
+        block = self.file.main_block
+        weights = [own_weight(s) for s in block.body]
+        if sum(weights) <= PART_WEIGHT * 1.25 or any(type(n) in (A.Goto, A.Label) for s in block.body for n in own_nodes(s)):
+            return False
+        for s in block.body:
+            if type(s) is A.Local:
+                self.part_locals.extend(s.vars)
+            elif type(s) is A.LocalFunction:
+                self.part_locals.append(s.var)
+        self.predeclared.update(self.part_locals)
+        self.parts = []
+        lo = weight = 0
+        for i, w in enumerate(weights):
+            weight += w
+            last = i == len(weights) - 1
+            if not last and weight + weights[i + 1] <= PART_WEIGHT:
+                continue
+            self.lines, self.last_line = [], None
+            self.temps = self.max_temps = 0
+            self.uses_ex = self.uses_rv = False
+            self.emit_range(block, lo, i, [])
+            self.parts.append((self.lines, self.max_temps, self.uses_ex, self.uses_rv))
+            lo, weight = i + 1, 0
+        return True
+
     def body(self):
         node = self.node
         block = node.block if node is not None else self.file.main_block
@@ -892,6 +947,26 @@ class FunctionEmitter:
             self.out("return null;")
 
 
+def own_nodes(node):
+    """The node and everything below it that is emitted into the same method (not nested functions' bodies)."""
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        yield n
+        if type(n) is A.Function:
+            continue
+        for f in n.fields:
+            v = getattr(n, f)
+            if isinstance(v, A.Node):
+                stack.append(v)
+            elif isinstance(v, list):
+                stack.extend(x for x in v if isinstance(x, A.Node))
+
+
+def own_weight(node):
+    return sum(1 for _ in own_nodes(node))
+
+
 class FileEmitter:
     def __init__(self, chunk_name):
         self.chunk = chunk_name
@@ -899,6 +974,7 @@ class FileEmitter:
         self.classes = []          # emitted class texts, inner functions first
         self.numbers = {}          # double -> const field name
         self.main_block = None
+        self.split = False         # the main chunk is several methods (FunctionEmitter.body_parts)
 
     def number_const(self, value):
         # -0.0 and 0.0 are different constants.
@@ -913,6 +989,8 @@ class FileEmitter:
     def emit_function(self, info, node):
         cls = f"F_{self.key}_{info.index}"
         fe = FunctionEmitter(self, info, node)
+        if node is None and fe.body_parts():
+            return self.emit_parts(cls, fe)
         fe.body()
         name = (node.name if node is not None and node.name else
                 "main chunk" if node is None else "anonymous")
@@ -957,6 +1035,7 @@ class FileEmitter:
             f"\tpublic override string Name => {cs_string(name)};\n"
             f"\tpublic override string Source => {cs_string(self.chunk)};\n"
             f"\tpublic override int Line => {line};\n"
+            f"{SMALL_HELPERS if fe.uses_small else ''}"
             f"{forwards}"
             f"\t{signature}\n"
             f"\t{{\n"
@@ -983,6 +1062,56 @@ class FileEmitter:
         self.classes.append(text)
         return cls
 
+    def emit_parts(self, cls, fe):
+        """The class of a main chunk split by body_parts. Invoking it runs every part."""
+        fields = "".join(f"\t{'LuaCell' if v.captured else 'double' if v.num else 'object'} {fe.var_name(v)};\n"
+                         for v in fe.part_locals)
+        fields += "".join(f"\tLuaSlot {f};\n" for f in fe.global_slots.values())
+        methods, cases = [], []
+        for i, (lines, max_temps, uses_ex, uses_rv) in enumerate(fe.parts):
+            temps = ""
+            if max_temps:
+                temps = "\t\t\tobject " + ", ".join(f"t{k} = null" for k in range(max_temps)) + ";\n"
+            if uses_ex:
+                temps += "\t\t\tint ex = 0;\n"
+            if uses_rv:
+                temps += "\t\t\tobject rv = null;\n"
+            cases.append(f"\t\t\tcase {i}: return P{i}( va );\n")
+            methods.append(
+                f"\tobject P{i}( object[] va )\n\t{{\n\t\tint ln = 0;\n\t\ttry\n\t\t{{\n"
+                f"\t\t\tif ( ++LuaOps.S.Depth > {MAX_DEPTH} ) throw LuaOps.Overflow();\n{temps}" + "\n".join(lines) +
+                f"\n\t\t\treturn null;\n\t\t}}\n\t\tcatch ( Exception e )\n\t\t{{\n\t\t\tthrow LuaOps.Rethrow( e, this, ln );\n\t\t}}\n"
+                f"\t\tfinally\n\t\t{{\n\t\t\tLuaOps.S.Depth--;\n\t\t}}\n\t}}\n")
+        self.classes.append(
+            f"public sealed class {cls} : LuaFunction\n{{\n"
+            f"\t{'' if fe.sets_env else 'readonly '}LuaEnv env;\n{fields}\tbool done;\n"
+            f"\tpublic {cls}( LuaEnv env ) {{ this.env = env; }}\n"
+            f"\tpublic override string Name => \"main chunk\";\n"
+            f"\tpublic override string Source => {cs_string(self.chunk)};\n"
+            f"\tpublic override int Line => 0;\n"
+            f"{SMALL_HELPERS if fe.uses_small else ''}"
+            f"\tpublic bool Done() => done;\n"
+            f"\tpublic object RunPart( int part, object[] va )\n\t{{\n\t\tswitch ( part )\n\t\t{{\n{''.join(cases)}\t\t}}\n\t\treturn null;\n\t}}\n"
+            f"\tpublic override object InvokeN( object[] args )\n\t{{\n\t\tdone = false;\n"
+            f"\t\tfor ( int i = 0; i < {len(fe.parts)}; i++ )\n\t\t{{\n\t\t\tvar r = RunPart( i, args );\n\t\t\tif ( done ) return r;\n\t\t}}\n"
+            f"\t\tLuaOps.S.Multi = LuaOps.Empty;\n\t\treturn null;\n\t}}\n"
+            + "".join(methods) + "}\n")
+        # The loader finds this one as "<chunk>#parts": every Invoke0 runs the next part and returns true while
+        # there are more. (An extra chunk rather than members of LuaFunction: older loaders just ignore it.)
+        self.classes.append(
+            f"public sealed class S_{self.key} : LuaFunction\n{{\n"
+            f"\treadonly {cls} main;\n\tint next;\n"
+            f"\tpublic S_{self.key}( LuaEnv env ) {{ main = new {cls}( env ); }}\n"
+            f"\tpublic override string Name => \"main chunk\";\n"
+            f"\tpublic override string Source => {cs_string(self.chunk)};\n"
+            f"\tpublic override object Invoke0()\n\t{{\n\t\tmain.RunPart( next++, LuaOps.Empty );\n"
+            f"\t\treturn main.Done() || next >= {len(fe.parts)} ? LuaOps.False : LuaOps.True;\n\t}}\n}}\n"
+            f"\npublic sealed class CS_{self.key} : LuaChunk\n{{\n"
+            f"\tpublic override string Source => {cs_string(self.chunk + '#parts')};\n"
+            f"\tpublic override LuaFunction Load( LuaEnv env ) => new S_{self.key}( env );\n}}\n")
+        self.split = True
+        return cls
+
     def emit(self, block):
         functions = resolve(block)
         infer(block)
@@ -1001,4 +1130,6 @@ class FileEmitter:
                      f"\tpublic override string Source => {cs_string(self.chunk)};\n"
                      f"\tpublic override LuaFunction Load( LuaEnv env ) => new {main_cls}( env );\n}}\n\n")
         register = f"LuaRegistry.Add( new C_{self.key}() );\n"
+        if self.split:
+            register += f"LuaRegistry.Add( new CS_{self.key}() );\n"
         return header + const_cls + "\n".join(self.classes) + "\n" + chunk_cls + register

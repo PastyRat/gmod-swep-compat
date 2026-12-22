@@ -1,32 +1,76 @@
 # GMod Compat for s&box Sandbox
 
-Runs Garry's Mod Lua addons (SWEPs and scripted entities) inside Facepunch's Sandbox. It has two parts:
+Use your Garry's Mod Workshop weapons and entities in s&box Sandbox. You need two things: the Steam Workshop addon, and the picker, a small Windows program from this page that prepares the GMod addons you choose. **Subscribing on the Workshop alone is not enough.**
 
-1. **The s&box addon** (`sbox/gmod_compat`, published on the s&box platform). It contains the Lua runtime, the GMod API shim, the loader and the spawn-menu slots.
-2. **The picker** (`gmod_addon_picker.py`, with `gmod_addons.py`, `gmod_common.py` and `gmodcompat_translator/`). It translates the Workshop addons you choose into script files the addon loads. **This part is not inside the s&box package and has to be downloaded separately.** s&box addons cannot run Python or read the Workshop folder.
+## How to install and use it
 
-## Requirements
-- s&box with the Sandbox game, and Garry's Mod installed on the same PC (its content is read through s&box's GMod mount).
-- Python 3.10+ with Tk (the standard Windows installer has it) to run the picker.
-- GMod Workshop addons you have already subscribed to.
+### Before you start
+- Windows, with **s&box** and **Garry's Mod** installed through Steam on the same PC. Keep Garry's Mod installed: its files are read while you play.
+- **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/windows/). In the installer, tick **Add python.exe to PATH**.
 
-## Use
-1. Subscribe to GMod Workshop addons as usual.
-2. Run `python gmod_addon_picker.py`, tick the addons you want and apply. It writes translated files to `<s&box>\\data\\facepunch\\sandbox\\gmodcompat\\`.
-3. Start a Sandbox game with GMod Compat enabled, open the spawn menu and spawn **GMod Compat > GMod Compat Loader** once. Weapons appear under *Weapon* and entities under *Entities*, under their GMod categories.
-4. `data\\...\\gmodcompat\\report.txt` lists load errors and the GMod functions an addon called that are not supported.
+### 1. Get GMod Compat from the Steam Workshop
+1. Open [GMod Compat on the Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3859265773) and click **Subscribe**.
+2. Start s&box, go to **Sandbox > Addons** in the main menu and make sure GMod Compat is ticked.
+3. Close s&box again.
 
-## What works (host / single player)
-Real SWEP packs (M9K, CS:GO knives, Star Wars, Gredwitch) load and run: ammo, clips, reload, fire timing, deploy/holster, `Think`, `FireBullets`, scripted entities with models. 9 test addons load with no Lua errors.
+### 2. Get the GMod addons you want
+1. Subscribe to weapon or entity addons on the **Garry's Mod** Workshop, as you would for GMod.
+2. Start Garry's Mod once, wait until it has finished downloading and loading them, then close it.
+
+### 3. Choose them in the picker
+1. On [this project's GitHub page](https://github.com/PastyRat/gmod-swep-compat), click **Code > Download ZIP** and extract the whole ZIP to a folder.
+2. Open that folder, click in the address bar, type `cmd` and press Enter. In the window that opens, run:
+   ```
+   python gmod_addon_picker.py
+   ```
+3. Click the box in front of each addon you want, then click **Apply changes**.
+4. Wait until the log at the bottom says **Done**, then close the picker.
+
+### 4. Play
+1. Start s&box and host a **Sandbox** game.
+2. Open the spawn menu, go to **Entities > GMod Compat** and spawn **GMod Compat Loader**. Do this **once in every new game**.
+3. Give it a moment. Big collections can take 10-20 seconds or more, with a lower frame rate while they load.
+4. Your weapons are in the spawn menu's **Weapons** tab under **GMod addons**, in one folder per addon. Entities are in the **Entities** tab.
+
+### Adding, updating or removing addons later
+Close s&box, run the picker, tick or untick addons and click **Apply changes**. If an addon says **needs updating** (after an addon update or a new picker version), **Apply changes** updates it.
+
+### Playing with friends
+Everyone needs GMod Compat from the Workshop. Only the host needs the picker, and only the host spawns the loader. To see the real gun models, a friend also needs Garry's Mod with the same addons; otherwise they see a similar Sandbox gun.
+
+### If something doesn't work
+| Problem | Try this |
+|---|---|
+| `python` is not recognized | Install Python again with **Add python.exe to PATH** ticked, then open a new window. |
+| GMod Compat isn't in the spawn menu | Check that it is ticked under **Sandbox > Addons**, then host a new game. |
+| There is no **GMod addons** section in the Weapons tab | Spawn **GMod Compat Loader** and wait for it to finish. |
+| A new addon isn't there | Check that the picker shows it as **installed**, then restart s&box and spawn the loader. |
+| Models are missing | Start Garry's Mod once, then restart s&box. If the picker's log said it could not link an addon, Garry's Mod and that addon are probably on different drives. |
+| Purple and black textures | The addon probably uses content from another game, such as Counter-Strike: Source. |
+| The picker can't find s&box | Set the `FACEPUNCH_ENGINE` environment variable to your s&box folder. |
+| A weapon is broken | Look in `data\facepunch\sandbox\gmodcompat\report.txt` in your s&box folder. It lists errors and the GMod functions that aren't supported. |
+
+## What works
+Many weapon packs run, including M9K, CS:GO Knives and Black Mesa Weapons: firing, ammo, reloading, animations, sounds and tracers, plus scripted entities with physics, use and touch. Not every addon works.
 
 ## Known limits
-- Multiplayer: Lua runs on the host, for guests' weapons too, so guests feel their ping when they shoot. Everyone needs GMod Compat enabled, and needs GMod with the same addons to see the real gun models (otherwise the closest Sandbox gun stands in). Tested with one guest on the same PC, not over the internet. Guests don't load the addons' Lua, so extra packs cost them almost no memory; the host does.
-- Not implemented yet: iron sights (`GetViewModelPosition`), extra models attached by SWEP Construction Kit, `surface`/`draw`/`vgui` drawing, STOOLs, entity `Use`/`Touch`.
-- At most 128 weapon classes and 100 spawnable weapons / 100 spawnable entities at a time.
-- Coroutines are not supported.
+- Up to 400 weapons and 100 entities in the spawn menu at a time.
+- Not supported yet: iron sights, custom HUDs and menus (`surface`, `draw`, `vgui`), tool gun tools, GMod particle effects, extra models from SWEP Construction Kit, and coroutines.
+- Addons that send their own network messages may not work properly.
+- Multiplayer: the addons' code runs on the host, so guests feel their ping when they shoot. It was tested with one guest on the same PC, not over the internet.
+- Large collections use a lot of memory on the host's PC.
 
-## Developing
-See `CLAUDE.md` (architecture, Breen rules, test commands) and `PLAN.md`.
+## What the picker changes on your PC
+- It writes the translated addons to `data\facepunch\sandbox\gmodcompat` in your s&box folder.
+- For some addons it adds a hard link (a second name for the same file, using no extra space) in `garrysmod\cache\workshop`, because s&box only reads addon models there. Unticking the addon and applying removes the link.
+- It doesn't change your Workshop downloads.
 
-## Publishing the addon
-`sbox/gmod_compat/gmod_compat.sbproj` still has `"Org": "local"`. Before publishing, set `Org`/`OrgTitle` to your s&box organization (Project Settings > Publish), add an icon and screenshots, and state clearly on the listing that the picker is a separate download.
+## About this project
+This is an unofficial fan project, not made or endorsed by Facepunch. It contains no Garry's Mod files or Workshop addons: the picker reads them from your own PC.
+
+`gmod_map_picker.py` is a separate, optional tool that makes GMod Workshop **maps** visible to s&box.
+
+## For developers
+- `sbox/gmod_compat` is the s&box addon: Lua runtime, GMod API, loader and spawn menu slots.
+- `gmod_addon_picker.py`, `gmod_addons.py`, `gmod_common.py`, `gmod_mdl.py` and `gmodcompat_translator/` are the picker, which translates Lua to C# script.
+- See `CLAUDE.md` for the architecture, scripting rules and test commands, and `PHASE0_RESULTS.md` for measurements.

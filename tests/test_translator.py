@@ -276,16 +276,34 @@ class EmitterTests(unittest.TestCase):
         self.assertIn("LuaOps.SetIndexNum( v_t_0, v_i_1, ", out)
 
     def test_call_forms(self):
-        out = self.cs("f() f(1) f(1, 2, 3) f(1, 2, 3, 4) f(g()) o:m() o:m(1, 2) o:m(1, 2, 3) local a, b = f()")
+        out = self.cs("function x() f() f(1) f(1, 2, 3) f(1, 2, 3, 4) f(g()) o:m() o:m(1, 2) o:m(1, 2, 3) local a, b = f() end")
         for form in (".Invoke0()", ".Invoke1(", ".Invoke3(", ".InvokeN( new object[]", ".InvokeN( LuaOps.All(",
                      "is LuaFunction cf", "LuaOps.Callable( t", "LuaOps.MethodTarget( t", "LuaOps.All( ( ( t"):
             self.assertIn(form, out)
 
     def test_globals_use_cached_slots(self):
-        out = self.cs("x = 1 print(x)")
+        out = self.cs("function f() x = 1 print(x) end")
         self.assertIn("LuaSlot gs_0;", out)
         self.assertIn('env.SetGlobalSlot( gs_0 ??= env.G.SlotFor( "x" ), "x", ', out)
         self.assertIn('( ( gs_0 ??= env.G.SlotFor( "x" ) ).Value ?? env.GlobalMiss( "x" ) )', out)
+
+    def test_main_chunk_code_is_compact(self):
+        out = self.cs("print(x) for i = 1, 3 do print(i) end")
+        self.assertIn('Fn( G( "print" ) ).Invoke1( G( "x" ) );', out)
+        self.assertIn("is LuaFunction cf", out)          # in a loop: the fast form
+
+    def test_big_main_chunk_is_split(self):
+        lines = ["local a, n = {}, 1", "local function get() return a end", "local keep = 5"]
+        lines += [f"sound.Add({{ name = 's{i}', level = {i}, k = keep }})" for i in range(400)]
+        lines += ["if x then return 7 end", "a.b = get() n = n + keep print(n)"]
+        out = self.cs("\n".join(lines))
+        self.assertIn("lua/test.lua#parts", out)
+        self.assertIn("\tLuaCell v_a_0;\n", out)         # top-level locals are fields: later parts use them
+        self.assertIn("\t\t\tv_a_0 = new LuaCell( ", out)
+        self.assertIn("\tdouble v_n_1;\n", out)
+        self.assertIn("done = true;", out)
+        self.assertNotIn("#parts", self.cs("print(1)"))
+        self.assertNotIn("#parts", self.cs("\n".join(["goto e"] + lines[3:-2] + ["::e::"])))
 
     def test_string_keys_use_fast_helpers(self):
         out = self.cs("local t = {} t.a = 1 print(t.a, t[1], t[k])")
