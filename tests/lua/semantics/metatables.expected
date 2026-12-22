@@ -1,0 +1,7 @@
+(4, 6)	true	true	true	false	5	2
+(1, 2)(3, 4)	(1, 2)!	(-1, -2)
+foo?	nil
+5	4	a,b
+m	d	nil
+locked	false	cannot change a protected metatable
+true	xxx

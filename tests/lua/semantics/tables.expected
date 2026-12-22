@@ -1,0 +1,15 @@
+5	5 10 20 30 40
+40	5	3	10,20,30
+1 2 3 5 8 9
+9 8 5 3 2 1
+Alice bob carol
+1 2 x y z
+6
+true	nil	d
+4	abcd
+one	2	nil
+nil	string	1	true	1	2	3
+10	0	3
+nil
+50	99	nil
+deep	deep

@@ -1,0 +1,17 @@
+a	21
+42
+nil
+nil
+1	two	true
+true	nil
+true	false
+rep	0.5
+simple	0.875
+rep	1
+rep	1.5
+false
+tick	3.5
+tick	4.5
+false
+after pause
+paused fired

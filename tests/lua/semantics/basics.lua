@@ -1,0 +1,16 @@
+print(1, 1.5, -0.25, 1e15, 1e14, 99999999999999, 2^53, 10/3)
+print(-7 % 3, 7 % -3, 5.5 % 2, 2^10, -2^2)
+print(1/0, -1/0, 0.1 + 0.2, 100)
+print("10" + 5, "3" * "4", 10 .. 20, "0x10" + 0)
+print(type(nil), type(true), type(1), type("s"), type({}), type(print))
+print(tostring(nil), tostring(false), tonumber("  12  "), tonumber("1e2"), tonumber("abc"), tonumber("ff", 16), tonumber("z", 36), tonumber("8", 8))
+print(1 == 1.0, "1" == 1, nil == false, 1 < 2, "a" < "b", "Z" < "a", "abc" < "abd")
+print(not nil, not 0, nil and 1, false or "x", 1 and 2, nil or false)
+local a, b, c = 1, 2
+print(a, b, c)
+a, b = b, a
+print(a, b)
+print(#"hello", #{1, 2, 3}, #{})
+print(math.floor(3.7), math.ceil(3.2), math.abs(-4), math.max(1, 5, 3), math.min(4, 2, 8), math.huge, math.pi)
+print(math.fmod(7, 3), math.fmod(-7, 3), math.sqrt(16), math.modf(3.5))
+print(select("#", 1, nil, 3), select(2, "a", "b", "c"), select(-1, "a", "b"))

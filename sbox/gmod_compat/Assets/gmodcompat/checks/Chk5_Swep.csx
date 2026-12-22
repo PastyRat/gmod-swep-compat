@@ -1,0 +1,685 @@
+//
+// Phase 5 check: gives the local player a Lua weapon, runs its attack from Lua and reports ammo,
+// fire timing and what the weapon spawned.
+//
+
+public static class GmcSwepCheck
+{
+	public static string Give( string luaClass )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		return player is null ? "no player" : "given=" + GmcSwep.Give( player, luaClass );
+	}
+
+	/// <summary>Gives every registered weapon (or those whose class starts with the given prefix) to the player. The weapons need a frame or two to set up.</summary>
+	public static string GiveAll()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		int ok = 0, total = 0;
+		var prefix = GmcWeapons.State.GivePrefix ?? "";
+		foreach ( var c in GmcWeapons.State.AllClasses.ToList() )
+		{
+			if ( !c.StartsWith( prefix ) ) continue;
+			total++;
+			if ( GmcSwep.Give( player, c ) ) ok++;
+		}
+		return "given " + ok + "/" + total;
+	}
+
+	/// <summary>Gives the registered weapons AllClasses[start .. start+count) (sorted class names).</summary>
+	public static string GiveSome( int start, int count )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var all = GmcWeapons.State.AllClasses;
+		int ok = 0, total = 0;
+		for ( int i = start; i < all.Count && i < start + count; i++ ) { total++; if ( GmcSwep.Give( player, all[i] ) ) ok++; }
+		return "given " + ok + "/" + total + " of " + all.Count;
+	}
+
+	/// <summary>The names the weapon select menu shows for the held weapons.</summary>
+	public static string Names()
+	{
+		var lines = new List<string>();
+		foreach ( var w in Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault().GetComponentsInChildren<LuaSwep>( true ) )
+			lines.Add( w.LuaClass + " = " + w.DisplayName );
+		return string.Join( " | ", lines );
+	}
+
+	/// <summary>Fires and reloads every weapon from Lua, then reports the distinct errors.</summary>
+	public static string FireAll()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		int made = 0, fired = 0, missing = 0;
+		var errors = new Dictionary<string, int>();
+		foreach ( var swep in player.GetComponentsInChildren<LuaSwep>( true ) )
+		{
+			var inst = GmcSwep.Inst( swep );
+			if ( inst is null || inst.Ent is null ) { missing++; continue; }
+			made++;
+			int before = inst.Errors;
+			double clip = inst.Clip1;
+			GmcWeapons.CallSwep( inst, "PrimaryAttack", null );
+			GmcWeapons.CallSwep( inst, "SecondaryAttack", null );
+			GmcWeapons.CallSwep( inst, "Reload", null );
+			GmcWeapons.CallSwep( inst, "Think", null );
+			if ( inst.Clip1 != clip || inst.Next1 > GmcApi.State.Now ) fired++;
+		}
+		foreach ( var e in GmcState.Box.Errors )
+		{
+			var line = e.Replace( "\n", " / " );
+			var k = line.Length > 160 ? line.Substring( 0, 160 ) : line;
+			var colon = k.IndexOf( ": " );
+			if ( colon > 0 ) k = k.Substring( colon + 2 );
+			errors[k] = errors.TryGetValue( k, out var n ) ? n + 1 : 1;
+		}
+		return "instances=" + made + " noinst=" + missing + " fired=" + fired + "\n" + string.Join( "\n", errors.OrderByDescending( p => p.Value ).Take( 25 ).Select( p => p.Value + "x " + p.Key ) );
+	}
+
+	public static string FirstPerson()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var lines = new List<string>();
+		foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) )
+		{
+			foreach ( var rr in s.GameObject.GetComponentsInChildren<SkinnedModelRenderer>( true ) ) lines.Add( "renderer on '" + rr.GameObject.Name + "' model=" + rr.Model?.Name );
+			var go = GmcSwep.Inst( s )?.FirstPerson;
+			if ( go is null ) continue;
+			var r = go.Components.Get<SkinnedModelRenderer>();
+			var inst0 = GmcSwep.Inst( s );
+			lines.Add( "ViewModel='" + LuaOps.ToStringRaw( inst0.Ent.Fields.RawGetStr( "ViewModel" ) ) + "' WorldModel='" + LuaOps.ToStringRaw( inst0.Ent.Fields.RawGetStr( "WorldModel" ) ) + "' vm=" + ( GmcSwep.GetModel( LuaOps.ToStringRaw( inst0.Ent.Fields.RawGetStr( "ViewModel" ) ) ) is null ) + " wm=" + ( GmcSwep.GetModel( LuaOps.ToStringRaw( inst0.Ent.Fields.RawGetStr( "WorldModel" ) ) ) is null ) + " tries=" + string.Join( ",", GmcWeapons.State.ModelTries.Select( k => k.Key + "=" + k.Value ) ) );
+			lines.Add( s.LuaClass + ": enabled=" + go.Enabled + " pos=" + go.WorldPosition + " model=" + r?.Model?.Name + " err=" + r?.Model?.IsError + " bounds=" + r?.Bounds );
+		}
+		var cam = Game.ActiveScene.Camera;
+		lines.Add( "camera at " + cam.WorldPosition + " fwd " + cam.WorldRotation.Forward );
+		return string.Join( "\n", lines );
+	}
+
+	public static string Equip( string luaClass )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var inv = player.GetComponent<PlayerInventory>();
+		foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) )
+			if ( s.LuaClass == luaClass ) { if ( inv.ActiveWeapon != s ) inv.SwitchWeapon( s ); return "switched"; }
+		return "not found";
+	}
+
+	public static string Run( string luaClass )
+	{
+		var scene = Game.ActiveScene;
+		var player = scene.GetAllComponents<Player>().FirstOrDefault();
+		if ( player is null ) return "no player in the scene";
+		var lines = new List<string>();
+		LuaSwep swep = null;
+		foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) ) if ( s.LuaClass == luaClass ) swep = s;
+		if ( swep is null ) return string.Join( " | ", lines ) + " | no LuaSwep found after Give";
+		var inst = GmcSwep.Inst( swep );
+		if ( inst is null || inst.Ent is null ) return string.Join( " | ", lines ) + " | no Lua instance (" + GmcState.Box.Errors.LastOrDefault() + ")";
+		lines.Add( "owner=" + ( inst.Ent.Fields.RawGetStr( "Owner" ) as LuaEntity )?.ClassName );
+		lines.Add( "clip1=" + inst.Clip1 + " reserve=" + GmcWeapons.Reserve( player.GameObject, GmcWeapons.AmmoId( LuaOps.ToStringRaw( ( inst.Ent.Fields.RawGetStr( "Primary" ) as LuaTable )?.RawGetStr( "Ammo" ) ) ) ) );
+		lines.Add( "deployed=" + inst.Deployed );
+		GmcWeapons.CallSwep( inst, "PrimaryAttack", null );
+		lines.Add( "after attack: clip1=" + inst.Clip1 + " next1=" + Math.Round( inst.Next1 - GmcApi.State.Now, 3 ) + "s" );
+		GmcWeapons.CallSwep( inst, "Reload", null );
+		lines.Add( "reloading=" + inst.Reloading );
+		lines.Add( "errors=" + inst.Errors );
+		foreach ( var e in GmcState.Box.Errors.Skip( Math.Max( 0, GmcState.Box.Errors.Count - 4 ) ) ) lines.Add( "ERR " + e.Replace( "\n", " / " ) );
+		return string.Join( " | ", lines );
+	}
+}
+
+public static class GmcEntCheck
+{
+	/// <summary>Creates and spawns every spawnable scripted entity (max 60) at the player.</summary>
+	public static string SpawnAll()
+	{
+		var env = GmcState.Box.ServerEnv;
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var list = ( env.GetGlobal( "list" ) as LuaTable )?.RawGetStr( "Get" );
+		var all = LuaOps.Call1( list, "SpawnableEntities" ) as LuaTable;
+		int pos = -1, n = 0, ok = 0;
+		while ( ( pos = all.NextPosition( pos ) ) >= 0 && n < 60 )
+		{
+			n++;
+			var cls = LuaOps.ToStringRaw( all.KeyAt( pos ) );
+			if ( GmcEnts.SpawnAt( env, cls, new Transform( player.WorldPosition + Vector3.Forward * 100 + Vector3.Up * 50 ) ) ) ok++;
+		}
+		return "spawned " + ok + "/" + n + " slots=" + GmcEnts.State.ClassBySlot.Count;
+	}
+
+	public static string Report()
+	{
+		int withModel = 0, spawned = 0;
+		foreach ( var i in GmcEnts.State.Insts.Values )
+		{
+			if ( i.Spawned ) spawned++;
+			if ( i.Ent.Go.IsValid() && i.Ent.Go.Components.Get<ModelRenderer>() is not null ) withModel++;
+		}
+		var errors = new Dictionary<string, int>();
+		foreach ( var e in GmcState.Box.Errors )
+		{
+			var k = e.Replace( "\n", " / " );
+			if ( k.Length > 170 ) k = k.Substring( 0, 170 );
+			errors[k] = errors.TryGetValue( k, out var c ) ? c + 1 : 1;
+		}
+		return "instances=" + GmcEnts.State.Insts.Count + " spawned=" + spawned + " withModel=" + withModel + "\n" + string.Join( "\n", errors.OrderByDescending( p => p.Value ).Take( 20 ).Select( p => p.Value + "x " + p.Key ) );
+	}
+}
+
+/// <summary>Holds an input action down for a number of frames, to test weapons without a real mouse.</summary>
+public sealed class GmcFakeInput : Component, PlayerController.IEvents
+{
+	public int PreInputs;
+
+	public void PreInput()
+	{
+		PreInputs++;
+		if ( Done < Frames ) Input.SetAction( Action, true );
+	}
+
+	[Property] public string Action { get; set; } = "attack1";
+	[Property] public int Frames { get; set; } = 60;
+	public int Done;
+
+	protected override void OnUpdate()
+	{
+		if ( Done >= Frames ) { Input.SetAction( Action, false ); Log.Info( "[gmodcompat] fake input: preinputs=" + PreInputs ); Destroy(); return; }
+		Done++;
+		Input.SetAction( Action, true );
+	}
+}
+
+public static class GmcInputCheck
+{
+	public static string Hold( int frames )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var c = player.GameObject.Components.Create<GmcFakeInput>();
+		c.Frames = frames;
+		return "holding attack1 for " + frames + " frames";
+	}
+
+	public static string Usp()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var inv = player.GetComponent<PlayerInventory>();
+		foreach ( var w in inv.Weapons ) if ( w is UspWeapon u ) { inv.SwitchWeapon( u, true ); return "usp clip1=" + u.Clip1; }
+		return "no usp";
+	}
+
+	public static string UspClip()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		foreach ( var w in player.GetComponent<PlayerInventory>().Weapons ) if ( w is UspWeapon u ) return "usp clip1=" + u.Clip1;
+		return "no usp";
+	}
+
+	public static string Counters()
+	{
+		var lines = new List<string>();
+		foreach ( var i in GmcWeapons.State.Insts.Values )
+			lines.Add( i.ClassName + ": control=" + i.ControlCalls + " primary=" + i.PrimaryCalls + " down=" + i.DownSeen + " pressed=" + i.PressedSeen + " clip1=" + i.Clip1 + " deployed=" + i.Deployed + " next1-now=" + Math.Round( i.Next1 - GmcApi.State.Now, 2 ) + " errors=" + i.Errors );
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var inv = player?.GetComponent<PlayerInventory>();
+		lines.Add( "active=" + ( inv?.ActiveWeapon is LuaSwep als ? "LuaSwep " + als.LuaClass : "" + inv?.ActiveWeapon ) + " suppressed=" + Input.Suppressed );
+		foreach ( var e in GmcState.Box.Errors.Skip( Math.Max( 0, GmcState.Box.Errors.Count - 5 ) ) ) lines.Add( "ERR " + e.Replace( "\n", " / " ) );
+		return string.Join( "\n", lines );
+	}
+}
+
+/// <summary>Equips every Lua weapon in turn and holds attack1 through the per-frame control path.</summary>
+public sealed class GmcFireRun
+{
+	public readonly List<LuaSwep> Todo = new();
+	public readonly List<string> Results = new();
+	public readonly Dictionary<string, int> ErrorKinds = new();
+	public readonly List<string> Seen = new();
+	public int Index = -1, Phase, ErrorsAt, CallsAt, Fired, NoShot, WithErrors;
+	public double ClipAt, T0;
+	public string Pending = "";
+	public bool Running, Done;
+}
+
+public sealed class GmcFireTester : Component
+{
+	public static readonly GmcFireRun Run = new();
+
+	public static string Start()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		if ( player is null ) return "no player";
+		var r = Run;
+		r.Todo.Clear(); r.Results.Clear(); r.ErrorKinds.Clear();
+		r.Index = -1; r.Phase = 0; r.Fired = 0; r.NoShot = 0; r.WithErrors = 0; r.Done = false; r.Running = true;
+		// Weapons that kill their owner (m9k_suicide_bomb: ply:Kill, as in GMod) would end the run: skipped.
+		foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) ) if ( !s.LuaClass.Contains( "suicide" ) ) r.Todo.Add( s );
+		player.Health = 100000;   // explosives would otherwise kill the tester part-way (IsGodMode can't be set from scripts)
+		if ( player.GameObject.Components.Get<GmcFireTester>() is null ) player.GameObject.Components.Create<GmcFireTester>();
+		return "testing " + r.Todo.Count + " weapons";
+	}
+
+	public static string Report()
+	{
+		var r = Run;
+		int fpOn = 0;
+		foreach ( var i in GmcWeapons.State.Insts.Values ) if ( i.FirstPerson is not null && i.FirstPerson.IsValid() && i.FirstPerson.Enabled ) fpOn++;
+		var head = "first-person objects enabled=" + fpOn + " | " + ( r.Done ? "done" : "running " + ( r.Index + 1 ) + "/" + r.Todo.Count ) + ": fired=" + r.Fired + " noshot=" + r.NoShot + " witherrors=" + r.WithErrors;
+		return head + "\n" + string.Join( "\n", r.Results ) + "\n-- errors --\n" + string.Join( "\n", r.ErrorKinds.OrderByDescending( p => p.Value ).Take( 25 ).Select( p => p.Value + "x " + p.Key ) );
+	}
+
+	protected override void OnUpdate()
+	{
+		var r = Run;
+		if ( !r.Running ) return;
+		var inv = GetComponent<PlayerInventory>();
+		GetComponent<Player>().Health = 100000;
+		double now = Time.Now;
+		if ( r.Phase == 0 )
+		{
+			GmcWeapons.State.ForceAttack1 = false;
+			r.Index++;
+			if ( r.Index >= r.Todo.Count ) { r.Running = false; r.Done = true; GetComponent<Player>().Health = GetComponent<Player>().MaxHealth; return; }
+			var w = r.Todo[r.Index];
+			if ( !w.IsValid() ) return;
+			r.Seen.Clear(); GmcWeapons.State.AnimLog.Clear(); GmcWeapons.State.LogAnims = true;
+			r.ErrorsAt = GmcState.Box.Errors.Count;     // from the switch on: errors in Deploy and Think count too
+			if ( inv.ActiveWeapon != w ) inv.SwitchWeapon( w );
+			r.T0 = now; r.Phase = 1;
+			return;
+		}
+		var sw = r.Todo[r.Index];
+		var inst = sw.IsValid() ? GmcSwep.Inst( sw ) : null;
+		if ( inst is null ) { r.Results.Add( r.Pending + " [the weapon removed itself after use]" ); r.Phase = 0; return; }
+		if ( inst.Vm is not null && inst.Vm.IsValid() )
+		{
+			var cur = "" + TypeLibrary.GetPropertyValue( inst.Vm, "Current" );
+			if ( cur != "" && !r.Seen.Contains( cur ) && r.Seen.Count < 30 ) r.Seen.Add( cur );
+		}
+		if ( r.Phase == 3 )
+		{
+			if ( now - r.T0 < 2.2 ) return;
+			GmcWeapons.State.LogAnims = false;
+			int late = GmcState.Box.Errors.Count - r.ErrorsAt;     // during Reload and after it
+			for ( int i = r.ErrorsAt; i < GmcState.Box.Errors.Count; i++ )
+			{
+				var line = GmcState.Box.Errors[i].Replace( "\n", " / " );
+				var k = line.Length > 170 ? line.Substring( 0, 170 ) : line;
+				r.ErrorKinds[k] = r.ErrorKinds.TryGetValue( k, out var n ) ? n + 1 : 1;
+			}
+			r.Results.Add( r.Pending + ( late > 0 ? " late errs=" + late : "" ) + " acts=[" + string.Join( ",", GmcWeapons.State.AnimLog.Distinct() ) + "] clips=[" + string.Join( ",", r.Seen ) + "]" );
+			r.Phase = 0;
+			return;
+		}
+		if ( r.Phase == 1 && now - r.T0 > 0.6 )
+		{
+			r.ClipAt = inst.Clip1; r.CallsAt = inst.PrimaryCalls;
+			GmcWeapons.State.ForceAttack1 = true;
+			r.T0 = now; r.Phase = 2;
+			return;
+		}
+		if ( r.Phase == 2 && now - r.T0 > 1.2 )
+		{
+			GmcWeapons.State.ForceAttack1 = false;
+			int calls = inst.PrimaryCalls - r.CallsAt;
+			int errs = GmcState.Box.Errors.Count - r.ErrorsAt;
+			bool active = inv.ActiveWeapon == sw;
+			bool shot = calls > 0 && ( inst.Clip1 < r.ClipAt || inst.Next1 > GmcApi.State.Now - 1.2 );
+			if ( shot && errs == 0 ) r.Fired++; else r.NoShot++;
+			if ( errs > 0 ) r.WithErrors++;
+			string first = "";
+			for ( int i = r.ErrorsAt; i < GmcState.Box.Errors.Count; i++ )
+			{
+				var line = GmcState.Box.Errors[i].Replace( "\n", " / " );
+				var k = line.Length > 170 ? line.Substring( 0, 170 ) : line;
+				r.ErrorKinds[k] = r.ErrorKinds.TryGetValue( k, out var n ) ? n + 1 : 1;
+				if ( first == "" ) first = k;
+			}
+			r.Pending = ( inst.ClassName + ": active=" + active + " deployed=" + inst.Deployed + " calls=" + calls + " clip " + r.ClipAt + "->" + inst.Clip1 + " errs=" + errs + " vm=" + ( inst.Vm is not null ? "anim" : inst.FirstPerson is not null ? "worldmodel" : "none" ) + ( first != "" ? " | " + first : "" ) );
+			r.ErrorsAt = GmcState.Box.Errors.Count;
+			GmcWeapons.CallSwep( inst, "Reload", null );
+			r.T0 = now; r.Phase = 3;
+		}
+	}
+}
+
+public static class GmcProbe
+{
+	public static string Ammo()
+	{
+		GmcWeapons.State.ForceAttack1 = false;
+		var lines = new List<string>();
+		lines.Add( "playing=" + Game.IsPlaying + " insts=" + GmcWeapons.State.Insts.Count + " errors=" + GmcState.Box.Errors.Count );
+		foreach ( var i in GmcWeapons.State.Insts.Values )
+			if ( i.Swep is not null && i.Swep.IsValid() )
+				lines.Add( i.ClassName + " lua clip=" + i.Clip1 + " engine clip=" + i.Swep.Clip1 + "/" + i.Swep.ClipMaxSize + " ammo1=" + i.Swep.Ammo1 + " uses=" + i.Swep.UsesAmmo + " reloading=" + i.Reloading );
+		return string.Join( "\n", lines );
+	}
+
+	public static string ReloadActive()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
+		if ( w is null ) return "no lua weapon active";
+		var inst = GmcSwep.Inst( w );
+		int before = GmcState.Box.Errors.Count;
+		GmcWeapons.CallSwep( inst, "Reload", null );
+		string errs = "";
+		for ( int i = before; i < GmcState.Box.Errors.Count; i++ ) errs += "\nERR " + GmcState.Box.Errors[i];
+		return "called Reload on " + inst.ClassName + errs + "\n" + Ammo();
+	}
+
+	/// <summary>Spawns a friendly Sandbox NPC just in front of the player, for melee tests.</summary>
+	public static string SpawnNpcAhead( float dist )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		if ( player is null ) return "no player";
+		foreach ( var old in Game.ActiveScene.GetAllComponents<Sandbox.Npcs.BaseNpc>().ToList() ) old.GameObject.Destroy();
+		var fwd = player.EyeTransform.Rotation.Forward.WithZ( 0 ).Normal;
+		var pos = player.WorldPosition + fwd * dist;
+		var go = GameObject.Clone( "entities/sents/npc/combat_npc_friendly.prefab", new Transform( pos, Rotation.LookAt( -fwd ) ) );
+		return go is null ? "spawn failed" : "npc at " + pos + " health=" + NpcHealth();
+	}
+
+	public static string NpcHealth()
+	{
+		var parts = new List<string>();
+		foreach ( var n in Game.ActiveScene.GetAllComponents<Sandbox.Npcs.BaseNpc>() )
+		{
+			var d = n.GameObject.Root.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants );
+			parts.Add( d is null ? "no damageable" : "" + d.Health );
+		}
+		return parts.Count == 0 ? "no npc" : string.Join( ",", parts );
+	}
+
+	/// <summary>Tries a view-model playback route on the active Lua weapon: mode fire = set Fire then OnAttack.</summary>
+	public static string PlayClip( string clip, string mode )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
+		var vm = w is not null ? GmcSwep.Inst( w )?.Vm : null;
+		if ( vm is null ) return "no vm";
+		var oldFire = vm.Fire;
+		if ( mode == "fire" ) { vm.Fire = clip; vm.OnAttack(); vm.Fire = oldFire; }
+		else if ( mode == "renderer" ) { vm.Renderer.Sequence.Name = clip; }
+		else vm.OnThrow( clip );
+		return "played " + clip + " via " + mode + ", current=" + TypeLibrary.GetPropertyValue( vm, "Current" ) + " fire was " + oldFire;
+	}
+
+	/// <summary>Can this sound path be loaded? Tries the sound event and the raw sound file.</summary>
+	public static string SoundCheck( string path )
+	{
+		var h = Sound.Play( path, Vector3.Zero );
+		var file = SoundFile.Load( path.EndsWith( ".vsnd" ) ? path.Substring( 0, path.Length - 5 ) : path );
+		return "handle=" + ( h is not null ) + " valid=" + ( h is not null && h.IsValid() ) + " playing=" + ( h is not null && h.IsPlaying )
+			+ " file=" + ( file is not null ) + ( file is not null ? " loaded=" + file.IsLoaded : "" );
+	}
+
+	public static readonly List<SoundHandle> TestHandles = new();
+
+	/// <summary>Wraps a raw sound file in a runtime SoundEvent and plays it.</summary>
+	public static string PlayFile( string path )
+	{
+		var ev = new SoundEvent();
+		ev.Sounds = new List<SoundFile> { SoundFile.Load( path ) };
+		var h = Sound.Play( ev, Vector3.Zero );
+		TestHandles.Add( h );
+		return "handle=" + ( h is not null ) + " valid=" + ( h is not null && h.IsValid() ) + " playing=" + ( h is not null && h.IsPlaying );
+	}
+
+	public static readonly List<SoundFile> TestFiles = new();
+	public static readonly List<string> TestPaths = new();
+
+	public static string LoadFile( string path )
+	{
+		var f = SoundFile.Load( path );
+		TestFiles.Add( f ); TestPaths.Add( path );
+		return "file=" + ( f is not null );
+	}
+
+	public static string FileStates()
+	{
+		var parts = new List<string>();
+		for ( int i = 0; i < TestFiles.Count; i++ )
+		{
+			var f = TestFiles[i];
+			parts.Add( TestPaths[i] + " -> " + ( f is null ? "null" : "valid=" + f.IsValid() + " loaded=" + f.IsLoaded + ( f.IsLoaded ? " dur=" + f.Duration : "" ) ) );
+		}
+		return string.Join( "\n", parts );
+	}
+
+	public static string TestHandleStates()
+	{
+		var parts = new List<string>();
+		foreach ( var h in TestHandles ) parts.Add( h is null ? "null" : "valid=" + h.IsValid() + " playing=" + h.IsPlaying );
+		TestHandles.Clear();
+		return string.Join( " ; ", parts );
+	}
+
+	public static string Errors()
+	{
+		var lines = new List<string>();
+		foreach ( var e in GmcState.Box.Errors ) { var l = e.Split( '\n' )[0]; lines.Add( l.Length > 260 ? l.Substring( 0, 260 ) : l ); }
+		return string.Join( "\n", lines );
+	}
+
+	public static string SoundStats()
+	{
+		var st = GmcSound.State;
+		return "vm models=" + st.VmEvents.Count + " recent: " + string.Join( ", ", st.Recent ) + "\nscripts=" + st.Scripts.Count + " played=" + st.Played + " failed=" + st.Failed + " missing: " + string.Join( " | ", st.Missing.Take( 40 ) );
+	}
+
+	public static string Order()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		if ( player is null ) return "no player";
+		var list = player.GetComponentsInChildren<LuaSwep>( true ).Select( s => s.LuaClass ).ToList();
+		return "health=" + player.Health + " n=" + list.Count + " 45..52: " + string.Join( ",", list.Skip( 45 ).Take( 7 ) );
+	}
+}
+
+
+
+
+/// <summary>Equips one Lua weapon, attacks once and logs the view model's clip changes with timestamps.</summary>
+public sealed class GmcAnimTimeline
+{
+	public readonly List<string> Log = new();
+	public string Class = "", Last = "", Bone = "";
+	public Vector3 LastBone;
+	public double T0;
+	public int Phase;
+}
+
+public sealed class GmcAnimProbe : Component
+{
+	public static readonly GmcAnimTimeline Run = new();
+
+	public static string StartBone( string luaClass, string bone )
+	{
+		Run.Bone = bone;
+		return Start( luaClass );
+	}
+
+	public static string Start( string luaClass )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		if ( player is null ) return "no player";
+		var r = Run;
+		r.Log.Clear(); r.Class = luaClass; r.Last = ""; r.Phase = 1; r.T0 = Time.Now;
+		GmcSwepCheck.Equip( luaClass );
+		if ( player.GameObject.Components.Get<GmcAnimProbe>() is null ) player.GameObject.Components.Create<GmcAnimProbe>();
+		return "probing " + luaClass;
+	}
+
+	public static string Report() => string.Join( "\n", Run.Log );
+
+	protected override void OnUpdate()
+	{
+		var r = Run;
+		if ( r.Phase == 0 ) return;
+		double t = Time.Now - r.T0;
+		var w = GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
+		var inst = w is not null ? GmcSwep.Inst( w ) : null;
+		var vm = inst?.Vm;
+		var cur = vm is not null && vm.IsValid() ? "" + TypeLibrary.GetPropertyValue( vm, "Current" ) + ( "" + TypeLibrary.GetPropertyValue( vm, "IsSwinging" ) == "True" ? " swinging" : "" ) : "(no vm)";
+		if ( cur != r.Last ) { r.Log.Add( Math.Round( t, 2 ) + "s " + cur ); r.Last = cur; }
+		// Bone motion: where the named bone sits relative to the view model renderer.
+		var rr = vm is not null && vm.IsValid() ? vm.Renderer : null;
+		if ( rr is not null && r.Bone != "" && rr.TryGetBoneTransform( r.Bone, out var bt ) )
+		{
+			var lp = rr.WorldTransform.PointToLocal( bt.Position );
+			if ( ( lp - r.LastBone ).Length > 1.5f && r.Log.Count < 80 ) { r.Log.Add( Math.Round( t, 2 ) + "s bone " + r.Bone + " " + lp ); r.LastBone = lp; }
+		}
+		// Press attack for 0.05 s every 1.5 s, five times.
+		if ( r.Phase >= 1 && r.Phase <= 10 )
+		{
+			int n = ( r.Phase - 1 ) / 2;
+			double at = 1.2 + n * 1.5;
+			if ( r.Phase % 2 == 1 && t > at ) { r.Log.Add( Math.Round( t, 2 ) + "s attack" ); GmcWeapons.State.ForceAttack1 = true; r.Phase++; }
+			else if ( r.Phase % 2 == 0 && t > at + 0.05 ) { GmcWeapons.State.ForceAttack1 = false; r.Phase++; }
+		}
+		else if ( r.Phase == 11 && t > 9.5 ) { r.Log.Add( Math.Round( t, 2 ) + "s done, seqs=" + string.Join( ",", GmcWeapons.State.SeqNames ) ); r.Phase = 0; }
+	}
+}
+
+
+
+
+
+public static class GmcLuaProbe
+{
+	/// <summary>The knife view model's material groups (Source skins) and whether its bones move while a clip plays.</summary>
+	public static string Skins()
+	{
+		var m = Model.Load( GmcSwep.MountPath( "models/weapons/v_csgo_bayonet.mdl" ) );
+		var s = "groups=" + m.MaterialGroupCount + ":";
+		for ( int i = 0; i < m.MaterialGroupCount; i++ ) s += " [" + i + "]" + m.GetMaterialGroupName( i );
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
+		var inst = w is null ? null : GmcSwep.Inst( w );
+		if ( inst?.Vm is not null )
+		{
+			var r = inst.Vm.Renderer as SkinnedModelRenderer;
+			s += "\nrenderer group=" + r.MaterialGroup + " current=" + TypeLibrary.GetPropertyValue( inst.Vm, "Current" );
+			for ( int b = 0; b < Math.Min( 43, r.Model.BoneCount ); b += 6 )
+			{
+				var tx = r.GetBoneObject( b );
+				s += "\n bone " + b + " " + r.Model.GetBoneName( b ) + " " + ( tx is null ? "-" : tx.LocalPosition.ToString() + " " + tx.LocalRotation.Angles().ToString() );
+			}
+		}
+		return s;
+	}
+
+	/// <summary>A few local bone positions of the active view model (call twice to see whether a clip moves them).</summary>
+	public static string Bones()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
+		var inst = w is null ? null : GmcSwep.Inst( w );
+		if ( inst?.Vm is null ) return "no view model";
+		var r = inst.Vm.Renderer as SkinnedModelRenderer;
+		var tx = r.GetBoneTransforms( false );
+		var s = "current=" + TypeLibrary.GetPropertyValue( inst.Vm, "Current" ) + " n=" + tx.Length;
+		for ( int b = 0; b < tx.Length; b += 10 ) s += " | " + b + ":" + tx[b].Position.x.ToString( "F2" ) + "," + tx[b].Position.y.ToString( "F2" ) + "," + tx[b].Position.z.ToString( "F2" );
+		return s;
+	}
+
+	/// <summary>Which GMod addon models the mount can load.</summary>
+	public static string Models()
+	{
+		var lines = new List<string>();
+		foreach ( var p in new[] { "models/weapons/v_aacbadger.mdl", "models/weapons/v_csgo_bayonet.mdl", "models/weapons/w_csgo_bayonet.mdl", "models/weapons/c_pistol.mdl", "models/weapons/bms_wal/v_357.mdl", "models/weapons/v_models/v_bat_scout.mdl", "models/weapons/v_40watt.mdl", "models/csgo/weapons/v_smg_bizon.mdl", "models/weapons/horizon/v_csgo_talon.mdl" } )
+		{
+			var m = Model.Load( GmcSwep.MountPath( p ) );
+			lines.Add( p + " -> " + ( m is null ? "null" : m.IsError ? "error" : "ok bones=" + m.BoneCount ) + " exists=" + FileSystem.Mounted.FileExists( p ) );
+		}
+		return string.Join( "\n", lines );
+	}
+
+	/// <summary>The active Lua weapon's state: model loads, a few globals and convars, timing.</summary>
+	public static string Active()
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
+		if ( w is null ) return "no lua weapon active";
+		var inst = GmcSwep.Inst( w );
+		var f = inst.Ent.Fields;
+		var lines = new List<string>();
+		lines.Add( inst.ClassName + " base=" + LuaOps.ToStringRaw( f.RawGetStr( "Base" ) ) + " hold=" + inst.HoldType + " next1=" + inst.Next1 + " now=" + GmcApi.State.Now + " vm=" + ( inst.Vm is not null ) + " seq=" + inst.SeqName + " dur=" + inst.SeqDuration );
+		foreach ( var key in new[] { "ViewModel", "WorldModel" } )
+		{
+			var p = GmcSwep.MountPath( LuaOps.ToStringRaw( f.RawGetStr( key ) ) );
+			var m = p is null ? null : Model.Load( p );
+			lines.Add( key + " " + p + " -> " + ( m is null ? "null" : m.IsError ? "error" : "ok bones=" + m.BoneCount + " groups=" + m.MaterialGroupCount ) );
+		}
+		var g = inst.Env.G;
+		lines.Add( "SERVER=" + LuaOps.ToStringRaw( g.RawGetStr( "SERVER" ) ) + " CLIENT=" + LuaOps.ToStringRaw( g.RawGetStr( "CLIENT" ) ) );
+		var cv = g.RawGetStr( "cvars" ) as LuaTable;
+		if ( cv is not null )
+			foreach ( var n in new[] { "csgo_knives_primary", "csgo_knives_secondary", "csgo_knives_inspecting", "csgo_knives_backstabs" } )
+				lines.Add( n + "=" + LuaOps.ToStringRaw( LuaOps.Call1( cv.RawGetStr( "Bool" ), n ) ) );
+		int e0 = Math.Max( 0, GmcState.Box.Errors.Count - 5 );
+		for ( int i = e0; i < GmcState.Box.Errors.Count; i++ ) lines.Add( "ERR " + GmcState.Box.Errors[i] );
+		return string.Join( "\n", lines );
+	}
+
+	public static string Reload() => Call( "Reload" );
+	public static string Primary() => Call( "PrimaryAttack" );
+	public static string Secondary() => Call( "SecondaryAttack" );
+
+	/// <summary>Calls one method of the active Lua weapon and reports the errors and activities it caused.</summary>
+	public static string Call( string method )
+	{
+		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
+		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
+		if ( w is null ) return "no lua weapon active";
+		var inst = GmcSwep.Inst( w );
+		int e0 = GmcState.Box.Errors.Count;
+		GmcWeapons.State.AnimLog.Clear(); GmcWeapons.State.LogAnims = true;
+		GmcWeapons.CallSwep( inst, method, null );
+		GmcWeapons.State.LogAnims = false;
+		var s = method + ": acts=[" + string.Join( ",", GmcWeapons.State.AnimLog ) + "] seq=" + inst.SeqName + " dur=" + inst.SeqDuration
+			+ " current=" + ( inst.Vm is not null ? "" + TypeLibrary.GetPropertyValue( inst.Vm, "Current" ) : "-" ) + " next1=" + inst.Next1;
+		for ( int i = e0; i < GmcState.Box.Errors.Count; i++ ) s += "\nERR " + GmcState.Box.Errors[i];
+		return s;
+	}
+}
+
+/// <summary>How the local player's active weapon is shown: models, layer, pose, and where the view model sits against the camera.</summary>
+public static class GmcLookCheck
+{
+	public static string Report()
+	{
+		var lines = new List<string>();
+		foreach ( var p in Game.ActiveScene.GetAllComponents<Player>() )
+		{
+			var w = p.GetComponent<PlayerInventory>()?.ActiveWeapon;
+			if ( w is null ) { lines.Add( p.GameObject.Name + ": nothing in hand" ); continue; }
+			var s = ( p.IsProxy ? "GUEST " : "LOCAL " ) + ( w is LuaSwep l ? l.LuaClass : w.GameObject.Name ) + " hold=" + w.HoldType + "/" + w.Handedness;
+			s += " world=[" + Models( w.WorldModel ) + "] view=[" + Models( w.ViewModel ) + "]";
+			if ( w.WorldModel is not null && w.WorldModel.Parent is not null ) s += " on=" + w.WorldModel.Parent.Name;
+			s += " view-camera=" + Offset( w );
+			lines.Add( s );
+		}
+		int loose = 0;
+		foreach ( var o in Game.ActiveScene.Children ) if ( o.Name == "gmc first person" ) loose++;
+		lines.Add( "loose first-person objects=" + loose );
+		return string.Join( "\n", lines );
+	}
+
+	static string Models( GameObject go )
+	{
+		if ( go is null || !go.IsValid() ) return "-";
+		var s = "";
+		foreach ( var r in go.GetComponentsInChildren<SkinnedModelRenderer>( true ) )
+			s += ( s == "" ? "" : ", " ) + ( r.Model is null ? "none" : r.Model.Name ) + ( r.RenderOptions.Overlay ? " overlay" : "" ) + ( r.MaterialGroup is null || r.MaterialGroup == "" ? "" : " " + r.MaterialGroup );
+		return s;
+	}
+
+	/// <summary>The view model's place as the camera sees it: moves with bob and sway, 0 when it is glued to the camera.</summary>
+	public static string Offset( BaseCombatWeapon w )
+	{
+		if ( w?.ViewModel is null || !w.ViewModel.IsValid() ) return "-";
+		var t = Game.ActiveScene.Camera.WorldTransform.ToLocal( w.ViewModel.WorldTransform );
+		return t.Position.x.ToString( "F3" ) + "," + t.Position.y.ToString( "F3" ) + "," + t.Position.z.ToString( "F3" );
+	}
+}

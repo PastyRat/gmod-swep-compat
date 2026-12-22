@@ -1,0 +1,21 @@
+12	HELLO, WORLD	hello, world	Hello	World	World	Hello, World	
+72	100	Hi	Hello, World|Hello, World	ababab	dlroW ,olleH
+8	9	3	nil	nil
+Hello	nil	key	value
+trim me|
+hell0 w0rld	heLlo	aabbcc	3
+<hello> <world>	1 = x, 2 = y	2
+Bob is 42	2
+A.B.C.	3
+3	one,two,three
+a	1
+b	2
+5	[[x]]	quick
+(a(b)c)	4	nil	aaab
+3	 3.14|42   |00042|ff|FF|10
+1 two nil	"a \"quoted\"\
+ line"	%
+100000 1e+06 0.0001 1e-05 0.333333
+1.234568e+04|1.230e-04|       2.3|+5| 5
+Lua	abc	   ab|cd   |
+inf	4	65	66	67
