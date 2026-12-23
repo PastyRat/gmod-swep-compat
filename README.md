@@ -56,9 +56,9 @@ Many weapon packs run, including M9K, CS:GO Knives and Black Mesa Weapons: firin
 
 ## Known limits
 - Up to 400 weapons and 100 entities in the spawn menu at a time.
-- Not supported yet: iron sights, custom HUDs and menus (`surface`, `draw`, `vgui`), tool gun tools, GMod particle effects, extra models from SWEP Construction Kit, and coroutines.
+- Not supported yet: custom HUDs and menus (`surface`, `draw`, `vgui`), tool gun tools, GMod particle effects, extra models from SWEP Construction Kit, and coroutines.
 - Addons that send their own network messages may not work properly.
-- Multiplayer: the addons' code runs on the host, so guests feel their ping when they shoot. It was tested with one guest on the same PC, not over the internet.
+- Multiplayer: the addons' code runs on the host, so guests feel their ping when they shoot.
 - Large collections use a lot of memory on the host's PC.
 
 ## What the picker changes on your PC
