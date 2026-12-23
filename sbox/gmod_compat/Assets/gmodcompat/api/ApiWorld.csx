@@ -17,6 +17,7 @@ public sealed class LuaEntity : LuaUserdata
 	public bool Removed;
 	public GmcEntInst Scripted;   // set when this entity is a scripted entity (ENT)
 	public GmcSwepInst Swep;      // set when this entity is a scripted weapon
+	public LuaEntity Shared;      // set on a weapon's client-side instance (GmcClient): the server's, which holds the networked values
 	public LuaTable Phys;         // its PhysObj table (GmcPhys.ObjectOf)
 	public double HealthValue, MaxHealthValue;   // SetHealth / SetMaxHealth on things the engine gives no health (scripted entities)
 	public Sandbox.Npcs.BaseNpc Npc;
@@ -118,6 +119,7 @@ public static class GmcWorld
 		var info = new DamageInfo( (float)amount, attacker is not null && attacker.Alive ? attacker.Go : null, inflictor is not null && inflictor.Alive ? inflictor.Go : null );
 		info.Position = target.Go.WorldPosition;
 		if ( ( (long)type & 64 ) != 0 ) info.Tags.Add( "explosion" );   // DMG_BLAST
+		if ( ( (long)type & 8 ) != 0 ) info.Tags.Add( "burn" );         // DMG_BURN
 		dmg.OnDamage( in info );
 	}
 
@@ -168,6 +170,7 @@ public static class GmcWorld
 
 		GmcWeapons.Install( env );
 		GmcPhys.Install( env, EntMethods );
+		GmcEngine.Install( env, EntMethods );
 		env.G.RawSet( "NULL", State.Null );
 		F( env.G, env, "Entity", GetEntityFn ); F( env.G, env, "LocalPlayer", LocalPlayerFn );
 		var ents = Lib( env, "ents" );
@@ -225,6 +228,9 @@ public static class GmcWorld
 	/// <summary>The entity whose own stored values are meant: like Live, but a view model that isn't showing is itself, not its owner.</summary>
 	static LuaEntity Own( object[] a ) => Ent( a, 0 ).VmOwner is not null ? Ent( a, 0 ) : Live( a );
 
+	/// <summary>The entity that holds the networked values: the server's, for a weapon's client-side instance.</summary>
+	static LuaEntity Net( object[] a ) => Ent( a, 0 ).Shared ?? Ent( a, 0 );
+
 	static LuaEntity Live( object[] a )
 	{
 		var e = Ent( a, 0 );
@@ -249,6 +255,8 @@ public static class GmcWorld
 
 	public static object[] Dispatch( GmcNative f, int id, object[] a )
 	{
+		if ( id >= 1100 ) return GmcEngine.Dispatch( f, id, a );
+		if ( id >= 1000 ) return GmcDraw.Dispatch( f, id, a );
 		if ( id < 300 ) return EntFn( f, id, a );
 		if ( id < 400 ) return WorldFn( f, id, a );
 		if ( id < 500 ) return NetFn( f, id, a );
@@ -354,6 +362,8 @@ public static class GmcWorld
 
 	static object[] EntFn( GmcNative f, int id, object[] a )
 	{
+		if ( GmcWeapons.State.Client && ( id == EntSetPos || id == EntSetAngles || id == EntRemove || id == EntSpawn || id == EntTakeDamage || id == EntTakeDamageInfo
+			|| id == EntSetHealth || id == EntSetMaxHealth || id == EntSetArmor || id == EntSetMaxArmor ) ) return LuaOps.Empty;
 		if ( id == EntHealth || ( id >= EntSetHealth && id <= EntSetMaxArmor ) ) return HealthFn( id, a );
 		switch ( id )
 		{
@@ -365,6 +375,7 @@ public static class GmcWorld
 				{
 					var field = e.Fields.RawGetStr( ks );
 					if ( field is not null ) return R( field );
+					if ( e.Shared is not null && ClientMethod( e, ks ) is { } own ) return R( own );
 					if ( e.Swep is not null )
 					{
 						var wm = GmcWeapons.Methods.RawGetStr( ks );
@@ -450,9 +461,9 @@ public static class GmcWorld
 			case EntSteamID: return R( "STEAM_0:0:0" );
 			case EntGetActiveWeapon: return R( State.Null );
 			case EntIsOnGround: return R( LuaOps.Bool( Ent( a, 0 ).Go?.Components.Get<PlayerController>() is not { } gpc || gpc.IsOnGround ) );
-			case EntSetNW: Own( a ).Fields.RawSet( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
-			case EntGetNW: return R( Ent( a, 0 ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) );
-			case EntGetNWString: return R( Ent( a, 0 ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) ?? "" );
+			case EntSetNW: if ( Ent( a, 0 ).Shared is not null ) return LuaOps.Empty; Own( a ).Fields.RawSet( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
+			case EntGetNW: return R( Net( a ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) ?? NetDefault( f.FnName ) );
+			case EntGetNWString: return R( Net( a ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) ?? "" );
 			case EntLocalToWorld:
 			{
 				var e = Live( a ); var l = GmcMath.Vec( a, 1 );
@@ -471,6 +482,16 @@ public static class GmcWorld
 			}
 		}
 		throw new LuaError( "unknown entity function " + id );
+	}
+
+	/// <summary>What GetNWInt( "x" ) and the like give before anything was set.</summary>
+	static object NetDefault( string fn )
+	{
+		if ( fn.EndsWith( "Int" ) || fn.EndsWith( "Float" ) ) return 0.0;
+		if ( fn.EndsWith( "Bool" ) ) return LuaOps.False;
+		if ( fn.EndsWith( "Entity" ) ) return State.Null;
+		if ( fn.EndsWith( "Vector" ) ) return new LuaVec( 0, 0, 0 );
+		return fn.EndsWith( "Angle" ) ? new LuaAng( 0, 0, 0 ) : null;
 	}
 
 	// ---- ents / player ---------------------------------------------------------------------
@@ -532,6 +553,7 @@ public static class GmcWorld
 	static object[] WorldFn( GmcNative f, int id, object[] a )
 	{
 		var scene = Game.ActiveScene;
+		if ( id == EntsCreate && GmcWeapons.State.Client ) return R( State.Null );      // the server's run makes it
 		switch ( id )
 		{
 			case GetEntityFn:
@@ -564,7 +586,8 @@ public static class GmcWorld
 			}
 			case EntsCreate:
 			{
-				var scripted = GmcEnts.Create( f.Env, LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) );
+				var asked = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
+				var scripted = GmcEnts.Create( f.Env, asked ) ?? GmcEngine.Create( f.Env, asked );
 				if ( scripted is not null ) { State.Created.Add( scripted ); return R( scripted ); }
 				var go = new GameObject( true, LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) );
 				var e = Wrap( go );

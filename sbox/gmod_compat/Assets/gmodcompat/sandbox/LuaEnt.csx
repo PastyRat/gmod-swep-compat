@@ -34,7 +34,7 @@ public sealed class GmcEntInst
 	public LuaEntity Ent;
 	public string ClassName = "";
 	public bool Spawned, Physics, ModelApplied;
-	public double NextThink;
+	public double NextThink, LastThink = -1;
 	public int Errors;
 	public LuaEnv Env;
 	public bool Removing;               // Remove or a kill is under way: no more callbacks but OnRemove
@@ -66,8 +66,12 @@ public static class GmcEnts
 		var lib = env.GetGlobal( "scripted_ents" ) as LuaTable;
 		var get = lib?.RawGetStr( "Get" );
 		var table = get is null ? null : LuaOps.Call1( get, cls ) as LuaTable;
-		if ( table is null ) return null;
+		return table is null ? null : Make( env, cls, table );
+	}
 
+	/// <summary>An entity of a class whose table is given (empty for the engine's own props).</summary>
+	public static LuaEntity Make( LuaEnv env, string cls, LuaTable table )
+	{
 		var go = new GameObject( true, cls );
 		var comp = go.Components.Create<LuaEnt>();
 		comp.LuaClass = cls;
@@ -124,6 +128,7 @@ public static class GmcEnts
 		inst.Spawned = true;
 		Call( inst, "SetupDataTables", null );
 		GmcPhys.Spawned( inst );
+		GmcEngine.Spawned( inst );
 		Call( inst, "Initialize", null );
 		ApplyModel( ent );
 	}
@@ -155,6 +160,9 @@ public static class GmcEnts
 		}
 		GmcPhys.Tick( inst );
 		if ( !inst.Ent.Alive || GmcApi.State.Now < inst.NextThink ) return;
+		// GMod thinks once per server tick (66 a second), however fast the game draws.
+		if ( GmcApi.State.Now >= inst.LastThink && GmcApi.State.Now - inst.LastThink < 0.0145 ) return;
+		inst.LastThink = GmcApi.State.Now;
 		Call( inst, "Think", null );
 	}
 

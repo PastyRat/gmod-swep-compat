@@ -1,0 +1,10 @@
+# Developer test data for GmcEffectTester.Start (checks/Chk6_Phys.csx). Not shipped with the addon.
+# bms1-bms4 and tau need the Black Mesa Weapons pack; m9k needs the M9K packs.
+# One plan per line: name<TAB>plan. A plan is entries separated by spaces, each class:button:hold:wait:distance[:wall]
+# (button 1 or 2, hold and wait in seconds, distance to the NPC in units, wall adds a test wall).
+bms1	weapon_357_nch:1:0.3:1:200 weapon_crowbar_nch:1:0.4:1:50 weapon_glock17_nch:1:1:0.6:200 weapon_glock17_nch:2:1:0.6:200 weapon_mp5_nch:1:1:0.6:200 weapon_mp5_nch:2:0.3:2:300 weapon_spas12_nch:1:0.3:1:150 weapon_spas12_nch:2:0.3:1:150 weapon_crossbow_nch:1:0.3:1.5:300 weapon_rpg_nch:1:3:2.5:400
+bms2	weapon_grenade_nch:1:0.3:5:250 weapon_hivehand_nch:1:1:2:250 weapon_shark_nch:1:0.3:5:200 weapon_satchel_nch:1:0.3:2:100 weapon_satchel_nch:2:0.3:2:100 weapon_tripmine_nch:1:0.3:2:200 weapon_gluon_nch:1:2:0.6:250 weapon_gluon_wal:1:2:0.6:250 weapon_taucannon_nch:1:1:0.6:250 weapon_taucannon_nch:2:1.2:1.5:250 weapon_taucannon_wal:1:1:0.6:250
+bms3	weapon_crossbow_nch:1:0.3:1.5:300 weapon_rpg_nch:1:3:2:400 weapon_mp5_nch:2:0.3:1.5:300
+bms4	weapon_tripmine_nch:1:0.3:4.5:300:wall
+tau	weapon_taucannon_nch:1:0.6:0.5:250 weapon_taucannon_wal:2:1:1.2:250
+m9k	m9k_m61_frag:1:0.2:5:250 m9k_sticky_grenade:1:0.2:5:250 m9k_nerve_gas:1:0.2:5:250 m9k_harpoon:1:0.2:2:250 m9k_rpg7:1:0.2:2.5:500 m9k_matador:1:0.2:2.5:500 m9k_m79gl:1:0.2:3:400 m9k_proxy_mine:1:0.2:3:200 m9k_machete:1:0.2:1:50

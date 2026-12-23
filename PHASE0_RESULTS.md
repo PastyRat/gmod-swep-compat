@@ -17,7 +17,7 @@ Works:
 - classes, enums, `sealed`, `virtual`/`override`, static classes, closures/lambdas, custom exceptions with try/catch/finally
 - `Dictionary`/`List`/`Stack` of host types and `object`, `Array.Resize`, `StringBuilder`, `Math`, `Convert.ToInt64(s, 16)`, invariant-culture number parsing, UTF-8 encoding, `DateTimeOffset`, bit operations, `Regex`
 - subclassing `BaseSandboxWeapon` and `ToolMode` from the Sandbox gamemode
-- `FileSystem.Data` read/write/find. For an addon this is **the parent game's** folder: `E:\steam\steamapps\common\sbox\data\facepunch\sandbox\`
+- `FileSystem.Data` read/write/find. For an addon this is **the parent game's** folder: `<steam>\steamapps\common\sbox\data\facepunch\sandbox\`
 - compiling and running C# at runtime: `Game.Scripting.CreateScript("return 6 * 7;").RunAndReturn<int>()` → 42
 
 Doesn't work:

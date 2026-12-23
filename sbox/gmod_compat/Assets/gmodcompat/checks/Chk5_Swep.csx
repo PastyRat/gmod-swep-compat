@@ -243,15 +243,19 @@ public sealed class GmcFireTester : Component
 {
 	public static readonly GmcFireRun Run = new();
 
-	public static string Start()
+	public static string Start() => Start( "" );
+
+	/// <summary>Only the held weapons whose class starts with one of the comma-separated prefixes ("" = all).</summary>
+	public static string Start( string prefix )
 	{
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
 		if ( player is null ) return "no player";
 		var r = Run;
 		r.Todo.Clear(); r.Results.Clear(); r.ErrorKinds.Clear();
 		r.Index = -1; r.Phase = 0; r.Fired = 0; r.NoShot = 0; r.WithErrors = 0; r.Done = false; r.Running = true;
-		// Weapons that kill their owner (m9k_suicide_bomb: ply:Kill, as in GMod) would end the run: skipped.
-		foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) ) if ( !s.LuaClass.Contains( "suicide" ) ) r.Todo.Add( s );
+		foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) )
+			foreach ( var part in prefix.Split( ',' ) ) if ( s.LuaClass.StartsWith( part ) && !r.Todo.Contains( s ) ) r.Todo.Add( s );
+		GmcWeapons.State.KillHeldAt = Time.Now;
 		player.Health = 100000;   // explosives would otherwise kill the tester part-way (IsGodMode can't be set from scripts)
 		if ( player.GameObject.Components.Get<GmcFireTester>() is null ) player.GameObject.Components.Create<GmcFireTester>();
 		return "testing " + r.Todo.Count + " weapons";
@@ -273,6 +277,7 @@ public sealed class GmcFireTester : Component
 		var inv = GetComponent<PlayerInventory>();
 		GetComponent<Player>().Health = 100000;
 		double now = Time.Now;
+		GmcWeapons.State.KillHeldAt = now;
 		if ( r.Phase == 0 )
 		{
 			GmcWeapons.State.ForceAttack1 = false;
@@ -280,6 +285,7 @@ public sealed class GmcFireTester : Component
 			if ( r.Index >= r.Todo.Count ) { r.Running = false; r.Done = true; GetComponent<Player>().Health = GetComponent<Player>().MaxHealth; return; }
 			var w = r.Todo[r.Index];
 			if ( !w.IsValid() ) return;
+			r.Pending = w.LuaClass;     // what is reported if the weapon removes itself before its attack is measured
 			r.Seen.Clear(); GmcWeapons.State.AnimLog.Clear(); GmcWeapons.State.LogAnims = true;
 			r.ErrorsAt = GmcState.Box.Errors.Count;     // from the switch on: errors in Deploy and Think count too
 			if ( inv.ActiveWeapon != w ) inv.SwitchWeapon( w );
@@ -547,20 +553,24 @@ public sealed class GmcAnimProbe : Component
 
 public static class GmcLuaProbe
 {
-	/// <summary>The knife view model's material groups (Source skins) and whether its bones move while a clip plays.</summary>
+	/// <summary>The active Lua weapon's view model: its material groups (Source skins) and whether its bones move while a clip plays.</summary>
 	public static string Skins()
 	{
-		var m = Model.Load( GmcSwep.MountPath( "models/weapons/v_csgo_bayonet.mdl" ) );
-		var s = "groups=" + m.MaterialGroupCount + ":";
-		for ( int i = 0; i < m.MaterialGroupCount; i++ ) s += " [" + i + "]" + m.GetMaterialGroupName( i );
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
 		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
-		var inst = w is null ? null : GmcSwep.Inst( w );
+		if ( w is null ) return "no lua weapon active";
+		var inst = GmcSwep.Inst( w );
+		if ( inst is null || inst.Ent is null ) return "no Lua instance";
+		var path = GmcSwep.MountPath( LuaOps.ToStringRaw( inst.Ent.Fields.RawGetStr( "ViewModel" ) ) );
+		var m = path is null ? null : Model.Load( path );
+		if ( m is null || m.IsError ) return inst.ClassName + " has no view model (" + path + ")";
+		var s = "groups=" + m.MaterialGroupCount + ":";
+		for ( int i = 0; i < m.MaterialGroupCount; i++ ) s += " [" + i + "]" + m.GetMaterialGroupName( i );
 		if ( inst?.Vm is not null )
 		{
 			var r = inst.Vm.Renderer as SkinnedModelRenderer;
 			s += "\nrenderer group=" + r.MaterialGroup + " current=" + TypeLibrary.GetPropertyValue( inst.Vm, "Current" );
-			for ( int b = 0; b < Math.Min( 43, r.Model.BoneCount ); b += 6 )
+			for ( int b = 0; b < r.Model.BoneCount; b += 6 )
 			{
 				var tx = r.GetBoneObject( b );
 				s += "\n bone " + b + " " + r.Model.GetBoneName( b ) + " " + ( tx is null ? "-" : tx.LocalPosition.ToString() + " " + tx.LocalRotation.Angles().ToString() );
@@ -584,19 +594,21 @@ public static class GmcLuaProbe
 	}
 
 	/// <summary>Which GMod addon models the mount can load.</summary>
-	public static string Models()
+	public static string Models( string paths )
 	{
 		var lines = new List<string>();
-		foreach ( var p in new[] { "models/weapons/v_aacbadger.mdl", "models/weapons/v_csgo_bayonet.mdl", "models/weapons/w_csgo_bayonet.mdl", "models/weapons/c_pistol.mdl", "models/weapons/bms_wal/v_357.mdl", "models/weapons/v_models/v_bat_scout.mdl", "models/weapons/v_40watt.mdl", "models/csgo/weapons/v_smg_bizon.mdl", "models/weapons/horizon/v_csgo_talon.mdl" } )
+		foreach ( var part in paths.Split( ',' ) )
 		{
+			var p = part.Trim();
+			if ( p == "" ) continue;
 			var m = Model.Load( GmcSwep.MountPath( p ) );
 			lines.Add( p + " -> " + ( m is null ? "null" : m.IsError ? "error" : "ok bones=" + m.BoneCount ) + " exists=" + FileSystem.Mounted.FileExists( p ) );
 		}
 		return string.Join( "\n", lines );
 	}
 
-	/// <summary>The active Lua weapon's state: model loads, a few globals and convars, timing.</summary>
-	public static string Active()
+	/// <summary>The active Lua weapon's state: model loads, a few globals, timing, and the bool convars named (comma separated).</summary>
+	public static string Active( string convars = "" )
 	{
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
 		var w = player?.GetComponent<PlayerInventory>()?.ActiveWeapon as LuaSwep;
@@ -615,8 +627,11 @@ public static class GmcLuaProbe
 		lines.Add( "SERVER=" + LuaOps.ToStringRaw( g.RawGetStr( "SERVER" ) ) + " CLIENT=" + LuaOps.ToStringRaw( g.RawGetStr( "CLIENT" ) ) );
 		var cv = g.RawGetStr( "cvars" ) as LuaTable;
 		if ( cv is not null )
-			foreach ( var n in new[] { "csgo_knives_primary", "csgo_knives_secondary", "csgo_knives_inspecting", "csgo_knives_backstabs" } )
-				lines.Add( n + "=" + LuaOps.ToStringRaw( LuaOps.Call1( cv.RawGetStr( "Bool" ), n ) ) );
+			foreach ( var part in convars.Split( ',' ) )
+			{
+				var n = part.Trim();
+				if ( n != "" ) lines.Add( n + "=" + LuaOps.ToStringRaw( LuaOps.Call1( cv.RawGetStr( "Bool" ), n ) ) );
+			}
 		int e0 = Math.Max( 0, GmcState.Box.Errors.Count - 5 );
 		for ( int i = e0; i < GmcState.Box.Errors.Count; i++ ) lines.Add( "ERR " + GmcState.Box.Errors[i] );
 		return string.Join( "\n", lines );
@@ -702,7 +717,7 @@ public sealed class GmcVmRun
 	public readonly List<string> Names = new();     // Sweep: the sequences still to play
 	public int Index = -1, Step, Played, Still, NotShown;
 	public double T0, SeqStart, AskedAt;
-	public string Asked = "", StillNames = "", NotShownNames = "";
+	public string Class = "", Asked = "", StillNames = "", NotShownNames = "";
 	public readonly float[] Body = new float[5];     // per step: how far the holder's right hand moved in third person
 	public Vector3 HandFrom;
 	public int HandStep = -1;
@@ -731,7 +746,8 @@ public sealed class GmcVmTester : Component
 		r.Index = -1; r.Step = 0; r.Running = true; r.Sweep = sweep;
 		foreach ( var part in prefix.Split( ',' ) )
 			foreach ( var s in player.GetComponentsInChildren<LuaSwep>( true ) )
-				if ( s.LuaClass.StartsWith( part ) && !s.LuaClass.Contains( "suicide" ) && !r.Todo.Contains( s ) ) r.Todo.Add( s );
+				if ( s.LuaClass.StartsWith( part ) && !r.Todo.Contains( s ) ) r.Todo.Add( s );
+		GmcWeapons.State.KillHeldAt = Time.Now;
 		if ( player.GameObject.Components.Get<GmcVmTester>() is null ) player.GameObject.Components.Create<GmcVmTester>();
 		return "testing " + r.Todo.Count + " weapons";
 	}
@@ -740,10 +756,11 @@ public sealed class GmcVmTester : Component
 
 	static void Finish( GmcVmRun r )
 	{
-		var cls = r.Todo[r.Index].IsValid() ? r.Todo[r.Index].LuaClass : "(removed itself)";
+		var gone = !r.Todo[r.Index].IsValid();
+		var cls = gone ? r.Class + " (removed itself)" : r.Class;
 		if ( r.Sweep ) r.Results.Add( cls + ": played=" + r.Played + " still=" + r.Still + " [" + r.StillNames.Trim() + "] notshown=" + r.NotShown + " [" + r.NotShownNames.Trim() + "]" );
 		else r.Results.Add( cls + ": " + string.Join( " ", r.Clips.Select( c => c.Name + "@" + c.At.ToString( "F1" ) + "(" + c.Moved.ToString( "F1" ) + ")" ) )
-			+ " | body " + r.Todo[r.Index].HoldType + " draw=" + r.Body[1].ToString( "F1" ) + " attack=" + r.Body[2].ToString( "F1" ) + " attack2=" + r.Body[3].ToString( "F1" ) + " reload=" + r.Body[4].ToString( "F1" )
+			+ " | body " + ( gone ? "-" : "" + r.Todo[r.Index].HoldType ) + " draw=" + r.Body[1].ToString( "F1" ) + " attack=" + r.Body[2].ToString( "F1" ) + " attack2=" + r.Body[3].ToString( "F1" ) + " reload=" + r.Body[4].ToString( "F1" )
 			+ ( r.Wrong.Count > 0 ? " | ASKED/PLAYED " + string.Join( " ", r.Wrong ) : "" ) );
 	}
 
@@ -754,6 +771,7 @@ public sealed class GmcVmTester : Component
 		var player = GetComponent<Player>();
 		player.Health = 100000;
 		double now = Time.Now;
+		GmcWeapons.State.KillHeldAt = now;
 		if ( r.Step == 0 )
 		{
 			GmcWeapons.State.ForceAttack1 = false; GmcWeapons.State.ForceAttack2 = false;
@@ -765,6 +783,7 @@ public sealed class GmcVmTester : Component
 			r.Played = 0; r.Still = 0; r.NotShown = 0; r.StillNames = ""; r.NotShownNames = "";
 			var next = r.Todo[r.Index];
 			if ( !next.IsValid() ) return;
+			r.Class = next.LuaClass;
 			Log.Info( "[gmcvm] " + next.LuaClass );
 			var inv = GetComponent<PlayerInventory>();
 			if ( inv.ActiveWeapon != next ) inv.SwitchWeapon( next );
@@ -786,13 +805,13 @@ public sealed class GmcVmTester : Component
 			r.Body[r.Step] = Math.Max( r.Body[r.Step], ( at - r.HandFrom ).Length );
 		}
 
-		if ( r.Step == 1 && t > 6.0 ) { GmcWeapons.State.ForceAttack1 = true; r.Step = 2; r.T0 = now; }
+		if ( r.Step == 1 && t > 3.0 ) { GmcWeapons.State.ForceAttack1 = true; r.Step = 2; r.T0 = now; }
 		else if ( r.Step == 2 && t > 0.5 ) { GmcWeapons.State.ForceAttack1 = false; if ( t > 2.5 ) { GmcWeapons.State.ForceAttack2 = true; r.Step = 3; r.T0 = now; } }
-		else if ( r.Step == 3 && t > 0.3 ) { GmcWeapons.State.ForceAttack2 = false; if ( t > 2.5 ) { r.Step = 4; r.T0 = now; } }
+		else if ( r.Step == 3 && t > 0.3 ) { GmcWeapons.State.ForceAttack2 = false; if ( t > 1.5 ) { r.Step = 4; r.T0 = now; } }
 		else if ( r.Step == 4 )
 		{
 			if ( t < 0.2 ) GmcWeapons.CallSwep( inst, "Reload", null );
-			if ( t > 6.0 ) { Finish( r ); r.Step = 0; }
+			if ( t > 4.5 ) { Finish( r ); r.Step = 0; }
 		}
 	}
 

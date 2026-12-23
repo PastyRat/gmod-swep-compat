@@ -808,6 +808,7 @@ public sealed class GmcDriver : Component, Global.IPlayerEvents, Global.IConnect
 				if ( reg is null ) throw new LuaError( ( kind == "weapon" ? "weapons" : "scripted_ents" ) + ".Register is not available" );
 				LuaOps.Call2( reg, t, name );
 			}
+			if ( kind == "effect" && env.Realm == "client" ) GmcEngine.State.Effects[name.ToLowerInvariant()] = t;
 			box.Registered.Add( ( env.Realm ) + " " + kind + " " + name );
 		}
 		catch ( LuaError e )
@@ -1105,6 +1106,7 @@ public sealed class GmcDriver : Component, Global.IPlayerEvents, Global.IConnect
 				RunHook( box.ServerEnv, "PlayerInitialSpawn", GmcWorld.Wrap( p.GameObject ) );
 		}
 		GmcWorld.PumpNet();
+		GmcEngine.Update();
 		GmcApi.RunCommands();
 		if ( box.ServerEnv is not null ) { GmcApi.RunTimers( box.ServerEnv ); RunHook( box.ServerEnv, "Think" ); RunHook( box.ServerEnv, "Tick" ); }
 		if ( box.ClientEnv is not null ) { GmcApi.RunTimers( box.ClientEnv ); RunHook( box.ClientEnv, "Think" ); }

@@ -113,7 +113,7 @@ public static class GmcPhys
 
 	static object DtGet( LuaEntity e, string key )
 	{
-		var v = e.Fields.RawGetStr( key );
+		var v = ( e.Shared ?? e ).Fields.RawGetStr( key );
 		if ( v is null ) return DtDefault( key );
 		if ( v is LuaVec vec ) return vec.Copy();
 		return v;
@@ -121,6 +121,7 @@ public static class GmcPhys
 
 	static void DtSet( LuaEntity e, string key, object v )
 	{
+		if ( e.Shared is not null ) return;      // the server's to change
 		if ( key.StartsWith( "_dtInt" ) && v is double d ) v = Math.Truncate( d );
 		if ( v is LuaVec vec ) v = vec.Copy();
 		e.Fields.RawSet( key, v );
@@ -380,6 +381,7 @@ public static class GmcPhys
 		if ( id < 810 ) return DtFn( f, id, a );
 		if ( id < 850 ) return EntFn( f, id - 810, a );
 		if ( id < 890 ) return ObjFn( f, id - 850, a );
+		if ( GmcWeapons.State.Client && id != 891 ) return LuaOps.Empty;      // effects, decals and sounds: the server's run shows them
 		return LibFn( f, id, a );
 	}
 
@@ -506,8 +508,8 @@ public static class GmcPhys
 			{
 				var what = ( LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ?? "" ).ToLowerInvariant();
 				double delay = LuaOps.At( a, 3 ) is double dl ? dl : 0;
-				if ( what != "kill" ) return LuaOps.Empty;
-				if ( inst is null || n == 29 ) { if ( !e.IsPlayerEnt ) e.Go.Destroy(); return LuaOps.Empty; }
+				if ( n == 29 ) delay = 0;      // Input( name, activator, caller, param )
+				if ( what != "kill" || inst is null || n == 29 ) { GmcEngine.Fire( e, what, delay ); return LuaOps.Empty; }
 				double at = GmcApi.State.Now + Math.Max( 0.001, delay );
 				if ( inst.KillAt == 0 || at < inst.KillAt ) inst.KillAt = at;
 				return LuaOps.Empty;
@@ -703,7 +705,7 @@ public static class GmcPhys
 			return LuaOps.Empty;
 		}
 		if ( id == 893 ) return LuaOps.Empty;
-		// util.Effect( name, effectdata ): only effects with a stock counterpart show; an addon's own Lua effects don't run yet.
+		// util.Effect( name, effectdata ): the engine's own show when they have a stock counterpart, then come the addon's own Lua effects.
 		var name = ( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) ?? "" ).ToLowerInvariant();
 		var data = LuaOps.At( a, 1 ) as LuaTable;
 		if ( data is null ) return LuaOps.Empty;
@@ -711,15 +713,14 @@ public static class GmcPhys
 		if ( origin is null ) return LuaOps.Empty;
 		if ( name == "explosion" || name == "helicoptermegabomb" || name == "watersurfaceexplosion" || name == "cball_explode" )
 		{
-			// Looks and sound only: the addon deals its own damage.
-			Explosion.Spawn( new ExplosionEvent { Position = V3( origin ), Rotation = Rotation.Identity, Radius = 1f, Damage = 0f, ForceScale = 0f } );
-			GmcWorld.State.Explosions++;
+			GmcEngine.Boom( V3( origin ) );      // looks and sound only: the addon deals its own damage
 		}
 		else if ( name.Contains( "tracer" ) && data.RawGetStr( "\u0001Start" ) is LuaVec start )
 		{
 			GmcFx.Tracer( V3( start ), V3( origin ) );
 			GmcWorld.State.Tracers++;
 		}
+		else GmcEngine.RunEffect( name, data );
 		return LuaOps.Empty;
 	}
 }

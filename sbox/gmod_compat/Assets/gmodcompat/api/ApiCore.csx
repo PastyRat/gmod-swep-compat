@@ -17,6 +17,7 @@ public sealed class GmcTimer
 	public double PausedLeft;
 	public object Fn;
 	public bool Dead;
+	public bool Client = GmcWeapons.State.Client;     // started by a weapon's client side, and runs as it
 }
 
 /// <summary>Per-Lua-state API state (timers, convars, warnings).</summary>
@@ -232,7 +233,6 @@ public static class GmcApi
 		F( g, env, "isangle", IsAngleFn ); F( g, env, "isentity", IsEntityFn ); F( g, env, "IsColor", IsColorFn );
 		F( g, env, "ismatrix", IsMatrixFn ); F( g, env, "ispanel", IsPanelFn );
 		F( g, env, "CurTime", CurTimeFn ); F( g, env, "RealTime", RealTimeFn ); F( g, env, "SysTime", SysTimeFn ); F( g, env, "FrameTime", FrameTimeFn );
-		F( g, env, "ScrW", ZeroFn ); F( g, env, "ScrH", ZeroFn );
 		F( g, env, "Msg", MsgFn ); F( g, env, "MsgN", MsgNFn ); F( g, env, "MsgC", MsgCFn );
 		F( g, env, "ErrorNoHalt", ErrorNoHaltFn ); F( g, env, "ErrorNoHaltWithStack", ErrorNoHaltFn ); F( g, env, "Error", ErrorFn );
 		F( g, env, "IsValid", IsValidFn );
@@ -276,7 +276,7 @@ public static class GmcApi
 		F( Lib( env, "game" ), env, "GetAmmoID", ZeroFn ); F( Lib( env, "game" ), env, "GetAmmoMax", ZeroFn ); F( Lib( env, "game" ), env, "GetTimeScale", OneFn ); F( Lib( env, "game" ), env, "GetIPAddress", EmptyStringFn );
 
 		F( g, env, "ConVarExists", ConVarExistsFn ); F( g, env, "FindMetaTable", FindMetaTableFn ); F( g, env, "RegisterMetaTable", RegisterMetaTableFn );
-		F( g, env, "Sound", ReturnArg0 ); F( g, env, "Model", ReturnArg0 ); F( g, env, "Material", StubObjectFn ); F( g, env, "EffectData", PropObjectFn );
+		F( g, env, "Sound", ReturnArg0 ); F( g, env, "Model", ReturnArg0 ); F( g, env, "EffectData", PropObjectFn );
 		F( g, env, "ParticleEffect", StubFn ); F( g, env, "ParticleEffectAttach", StubFn ); F( g, env, "SafeRemoveEntity", StubFn );
 		F( g, env, "DamageInfo", PropObjectFn ); F( g, env, "IsFirstTimePredicted", TrueFn ); F( g, env, "SafeRemoveEntityDelayed", StubFn );
 		var gmod = Lib( env, "gmod" );
@@ -285,6 +285,7 @@ public static class GmcApi
 		g.RawSet( "GAMEMODE", gm );
 		g.RawSet( "GM", gm );
 		foreach ( var n in StubLibs ) MakeStubLib( env, n );
+		GmcDraw.Install( env );
 		var file = (LuaTable)g.RawGetStr( "file" );
 		foreach ( var n in new[] { "Find", "Exists", "IsDir", "Read", "Size", "Time", "Write", "Append", "Delete", "CreateDir" } ) F( file, env, n, FileFindFn );
 		F( Lib( env, "util" ), env, "Effect", StubFn );
@@ -323,6 +324,17 @@ public static class GmcApi
 	// ---- dispatch --------------------------------------------------------------------------
 
 	static object[] R( object v ) => new object[] { v };
+
+	/// <summary>An object whose every method is a logged no-op.</summary>
+	public static LuaTable StubObject( GmcNative f )
+	{
+		var o = new LuaTable();
+		var meta = new LuaTable();
+		meta.RawSet( "_lib", f.FnName );
+		meta.RawSet( "__index", new GmcNative( f.Env, StubIndexFn, "__index" ) );
+		o.Meta = meta;
+		return o;
+	}
 
 	/// <summary>An object (DamageInfo, EffectData) whose GetX/SetX/AddX methods read and write stored fields.</summary>
 	public static LuaTable PropObject( LuaEnv env )
@@ -793,7 +805,15 @@ public static class GmcApi
 				tb.RawSet( ks, stub );
 				return R( stub );
 			}
-			case PropObjectFn: return R( PropObject( f.Env ) );
+			case PropObjectFn:
+			{
+				// EffectData() is one shared object, as in GMod: addons fill it with "EffectData():SetOrigin( x )" call by call.
+				if ( f.FnName != "EffectData" ) return R( PropObject( f.Env ) );
+				if ( f.Env.G.RawGetStr( "\u0001effectdata" ) is LuaTable shared ) return R( shared );
+				var made = PropObject( f.Env );
+				f.Env.G.RawSet( "\u0001effectdata", made );
+				return R( made );
+			}
 			case PropIndexFn:
 			{
 				// obj.GetX / SetX / AddX / SubtractX / ScaleX: methods over the object's stored fields.
@@ -832,15 +852,7 @@ public static class GmcApi
 				else if ( cur is LuaVec cv && by is LuaVec bv ) o.RawSet( "\u0001" + name, op == '-' ? new LuaVec( cv.X - bv.X, cv.Y - bv.Y, cv.Z - bv.Z ) : new LuaVec( cv.X + bv.X, cv.Y + bv.Y, cv.Z + bv.Z ) );
 				return LuaOps.Empty;
 			}
-			case StubObjectFn:
-			{
-				var o = new LuaTable();
-				var meta = new LuaTable();
-				meta.RawSet( "_lib", f.FnName );
-				meta.RawSet( "__index", new GmcNative( f.Env, StubIndexFn, "__index" ) );
-				o.Meta = meta;
-				return R( o );
-			}
+			case StubObjectFn: return R( StubObject( f ) );
 		}
 		throw new LuaError( "unknown global function " + id );
 	}
@@ -928,12 +940,14 @@ public static class GmcApi
 			if ( t.Dead || t.Paused || State.Now < t.Next ) continue;
 			if ( t.Reps > 0 && --t.Reps == 0 ) t.Dead = true;
 			t.Next = State.Now + t.Delay;
+			GmcWeapons.State.Client = t.Client;
 			try { LuaOps.Call0( t.Fn ); }
 			catch ( LuaError e )
 			{
 				GmcState.Box.Errors.Add( "timer: " + e.Traceback() );
 				Log.Warning( "[gmodcompat] timer: " + e.Traceback() );
 			}
+			finally { GmcWeapons.State.Client = false; }
 			if ( t.Dead && t.Name is not null && api.Named.TryGetValue( t.Name, out var cur ) && cur == t ) api.Named.Remove( t.Name );
 		}
 	}

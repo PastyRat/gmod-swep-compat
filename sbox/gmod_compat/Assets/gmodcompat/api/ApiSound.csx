@@ -261,7 +261,7 @@ public static class GmcSound
 	/// <summary>Plays a sound file or sound script at a position (following go when given). Returns the handle or null.</summary>
 	public static SoundHandle Play( Vector3 pos, GameObject go, string name, double pitch = 100, double volume = 1 )
 	{
-		if ( name is null || name == "" ) return null;
+		if ( name is null || name == "" || GmcWeapons.State.Client ) return null;      // a weapon's client side: the server's run plays it
 		if ( State.Recent.Count >= 40 ) State.Recent.RemoveAt( 0 );
 		State.Recent.Add( name );
 		var path = Clean( name );

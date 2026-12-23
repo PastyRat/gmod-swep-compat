@@ -230,6 +230,30 @@ def icons_text(icons):
     return "".join(f"{cls}\t{tex}\n" for cls, tex in sorted(icons.items()))
 
 
+HUD_MATERIAL = re.compile(r"materials/(?!models/)(.+)\.vmt")
+
+
+def hud_material(name, data):
+    """(material, texture path, flags) for a material Lua may draw on the HUD (scopes, crosshairs), or None. The
+    mount only offers the textures. Flags: v = takes the draw colour ($vertexcolor), a = additive."""
+    m = HUD_MATERIAL.fullmatch(name.lower())
+    t = BASE_TEXTURE.search(data) if m else None
+    if not t:
+        return None
+    tex = (t.group(1) or t.group(2)).decode("latin-1").strip().replace("\\", "/").strip("/").lower()
+    tex = tex.removeprefix("materials/").removesuffix(".vtf")
+    if not tex or re.search(r"[\t\r\n]", tex + m.group(1)):
+        return None
+    flags = "".join(flag for flag, key in (("v", b"vertexcolor"), ("a", b"additive"))
+                    if re.search(rb'^\s*"?\$' + key + rb'"?\s+"?1', data, re.I | re.M))
+    return m.group(1), f"materials/{tex}.vtf", flags
+
+
+def materials_text(materials):
+    """The materials.txt the game reads: '<material> TAB <texture path> TAB <flags>' per line."""
+    return "".join(f"{name}\t{tex}\t{flags}\n" for name, (tex, flags) in sorted(materials.items()))
+
+
 def run_shared(files):
     """GMod runs a weapon/entity folder's init.lua on the server and cl_init.lua on the client. A realm whose own
     file is missing runs shared.lua instead, so a folder with only shared.lua (M9K, most packs) runs it in both.
@@ -255,6 +279,7 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
 
     files, errors, warnings = [], [], set()
     icons = {}                                        # weapon/entity class -> spawn icon texture
+    materials = {}                                    # material -> (texture, flags), for surface.SetTexture/SetMaterial
     vm_sounds = {}                                    # view model path -> sequences with sound events
     vm_acts = {}                                      # view model path -> (sequence, activity, duration)
     vm_complete = set()                               # view models whose vm_acts are all the sequences they have
@@ -263,7 +288,7 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
     os.makedirs(tmp_dir)
     try:
         for name, data in iter_gma_files(path, lambda n: (n.startswith("lua/") and n.endswith(".lua")) or is_view_model(n)
-                                         or SPAWN_ICON.fullmatch(n.lower()),
+                                         or HUD_MATERIAL.fullmatch(n.lower()),
                                          MAX_LUA_FILE):
             if cancel is not None and cancel.is_set():
                 raise InterruptedError()
@@ -271,6 +296,9 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
                 icon = spawn_icon(name, data)
                 if icon:
                     icons[icon[0]] = icon[1]
+                hud = hud_material(name, data)
+                if hud:
+                    materials[hud[0]] = hud[1:]
                 continue
             if not name.endswith(".lua"):
                 # View models: their reload/draw/fire sounds are animation events the game plays itself.
@@ -307,6 +335,9 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
         if icons:
             with open(os.path.join(tmp_dir, "icons.txt"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(icons_text(icons))
+        if materials:
+            with open(os.path.join(tmp_dir, "materials.txt"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(materials_text(materials))
         events = events_text(vm_sounds, vm_acts, vm_complete)
         if events:
             with open(os.path.join(tmp_dir, "vm_events.txt"), "w", encoding="utf-8", newline="\n") as f:

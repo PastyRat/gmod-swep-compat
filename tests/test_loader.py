@@ -9,6 +9,7 @@ the Lua files did with the expectations below.
     python tests/test_loader.py
 
 Needs the editor open on sbox/gmod_compat (sbox-cli --idle-timeout 86400 --project ...).
+s&box is found through Steam; set FACEPUNCH_ENGINE to its folder if that fails.
 """
 
 import json
@@ -23,11 +24,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import gmod_addons  # noqa: E402
-from gmod_common import find_paths, sandbox_data_dir, write_gma  # noqa: E402
+from gmod_common import find_paths, find_sbox_dir, sandbox_data_dir, write_gma  # noqa: E402
 
 FIXTURE = os.path.join(ROOT, "tests", "lua", "loader_fixture")
 PROJECT = os.path.join(ROOT, "sbox", "gmod_compat")
-CLI = os.path.join(os.environ.get("FACEPUNCH_ENGINE", r"E:\steam\steamapps\common\sbox"), "bin", "managed", "sbox-cli.exe")
 WID = "9000001"
 
 EXPECTED = {
@@ -42,8 +42,16 @@ EXPECTED = {
 }
 
 
+def sbox_cli():
+    """The path of sbox-cli.exe. Looked up when needed, so importing this works without s&box."""
+    sbox = find_sbox_dir()
+    if not sbox:
+        raise RuntimeError("Couldn't find s&box. Set the FACEPUNCH_ENGINE environment variable to its folder.")
+    return os.path.join(sbox, "bin", "managed", "sbox-cli.exe")
+
+
 def cli(tool, args):
-    p = subprocess.run([CLI, "--call", tool, json.dumps(args)], cwd=PROJECT, capture_output=True,
+    p = subprocess.run([sbox_cli(), "--call", tool, json.dumps(args)], cwd=PROJECT, capture_output=True,
                        text=True, encoding="utf-8", errors="replace")
     return p.stdout.strip() + p.stderr.strip()
 

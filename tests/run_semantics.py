@@ -8,7 +8,8 @@ with the matching .expected file.
     python tests/run_semantics.py --dir tests/lua/other   another folder of NAME.lua + NAME.expected
     python tests/run_semantics.py --repeat 30 --dir tests/lua/perf   run each test 30 times, show the last
 
-Needs the s&box editor open on sbox/gmod_compat (sbox-cli --project ...), and FACEPUNCH_ENGINE.
+Needs the s&box editor open on sbox/gmod_compat (sbox-cli --project ...). s&box, and GMod for
+"gmod:" requirements, are found through Steam; set FACEPUNCH_ENGINE to the s&box folder if that fails.
 """
 
 import json
@@ -21,12 +22,12 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from gmod_common import find_paths  # noqa: E402
 from gmodcompat_translator.translate import translate_source  # noqa: E402
+from test_loader import sbox_cli  # noqa: E402
 
 TESTS = os.path.join(ROOT, "tests", "lua", "semantics")
-GMOD = os.path.join(r"E:\steam\steamapps\common\GarrysMod", "garrysmod")
 PROJECT = os.path.join(ROOT, "sbox", "gmod_compat")
-CLI = os.path.join(os.environ.get("FACEPUNCH_ENGINE", r"E:\steam\steamapps\common\sbox"), "bin", "managed", "sbox-cli.exe")
 
 
 def main():
@@ -44,6 +45,7 @@ def main():
     if only:
         names = [n for n in names if n in only]
     work = tempfile.mkdtemp(prefix="gmc_sem_")
+    gmod = None         # the user's garrysmod folder, looked up only if a test requires a file from it
     chunks = {}         # test name -> "|"-joined chunk names to run in one Lua state, in order
     extra = {}          # file key -> chunk name, for --@require'd files
     for n in names:
@@ -57,7 +59,8 @@ def main():
                 break
             req = line.split(" ", 1)[1].strip()
             if req.startswith("gmod:"):
-                path = os.path.join(GMOD, req[5:])
+                gmod = gmod or os.path.join(find_paths()[0], "garrysmod")
+                path = os.path.join(gmod, req[5:])
                 req_chunk = req[5:]
             else:
                 path = os.path.join(ROOT, req)
@@ -110,7 +113,7 @@ foreach ( var pair in chunks )
 System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "results.json" ), Json.Serialize( results ) );
 return "ok";
 """)
-    proc = subprocess.run([CLI, "--call", "run_csharp", json.dumps({"path": script})],
+    proc = subprocess.run([sbox_cli(), "--call", "run_csharp", json.dumps({"path": script})],
                           cwd=PROJECT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     results_path = os.path.join(work, "results.json")
     if not os.path.exists(results_path):

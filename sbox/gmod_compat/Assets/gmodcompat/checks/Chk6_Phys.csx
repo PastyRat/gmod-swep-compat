@@ -79,19 +79,27 @@ public static class GmcPhysCheck
 		return s + "use errors " + ( GmcState.Box.Errors.Count - before );
 	}
 
-	/// <summary>Steps the player out of a tripmine's beam: it should go off. Booms( ) before and after tell.</summary>
-	public static string StepAside()
+	/// <summary>Steps the player sideways, e.g. out of a mine's beam so it goes off. Booms( cls ) before and after tell.</summary>
+	public static string StepAside( string cls )
 	{
 		var p = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
-		int mines = GmcEnts.State.Insts.Values.Count( i => i.ClassName == "prop_tripmine" );
+		int count = GmcEnts.State.Insts.Values.Count( i => i.ClassName == cls );
 		p.WorldPosition += p.EyeTransform.Rotation.Right * 150f;
-		return "mines=" + mines + " booms=" + GmcWorld.State.Explosions;
+		return cls + "=" + count + " booms=" + GmcWorld.State.Explosions;
 	}
 
-	public static string Booms() => "mines=" + GmcEnts.State.Insts.Values.Count( i => i.ClassName == "prop_tripmine" ) + " booms=" + GmcWorld.State.Explosions + " errors=" + GmcState.Box.Errors.Count;
+	/// <summary>Live entities of one class, explosions so far and Lua errors.</summary>
+	public static string Booms( string cls ) => cls + "=" + GmcEnts.State.Insts.Values.Count( i => i.ClassName == cls ) + " booms=" + GmcWorld.State.Explosions + " errors=" + GmcState.Box.Errors.Count;
 
-	/// <summary>Gives a mixed sample of the other packs: every 40th weapon plus everything that throws or launches.</summary>
-	public static string GiveSample()
+	/// <summary>Whether the class name contains any of the comma-separated parts.</summary>
+	static bool HasPart( string cls, string parts )
+	{
+		foreach ( var k in parts.Split( ',' ) ) if ( k != "" && cls.Contains( k ) ) return true;
+		return false;
+	}
+
+	/// <summary>Gives every 40th weapon, plus every class containing one of the comma-separated parts.</summary>
+	public static string GiveSample( string parts = "" )
 	{
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
 		int ok = 0; var s = "";
@@ -99,19 +107,19 @@ public static class GmcPhysCheck
 		for ( int i = 0; i < all.Count; i++ )
 		{
 			var c = all[i];
-			bool want = i % 40 == 0;
-			foreach ( var k in new[] { "nade", "frag", "rpg", "launch", "sticky", "nerve", "c4", "mine", "harpoon", "machete", "m79", "matador", "proxy" } ) if ( c.Contains( k ) && c.Contains( "m9k" ) ) want = true;
-			if ( !want || c.Contains( "suicide" ) ) continue;
+			if ( i % 40 != 0 && !HasPart( c, parts ) ) continue;
 			if ( GmcSwep.Give( player, c ) ) { ok++; s += c + " "; }
 		}
 		return "given " + ok + ": " + s;
 	}
 
-	public static string Masses()
+	/// <summary>Physics parts and masses of models under models/weapons/, comma-separated names without ".mdl".</summary>
+	public static string Masses( string models )
 	{
 		var s = "";
-		foreach ( var n in new[] { "w_m61_fraggynade_thrown", "w_sticky_grenade_thrown", "w_m79_grenadelauncher" } )
+		foreach ( var n in models.Split( ',' ) )
 		{
+			if ( n == "" ) continue;
 			var m = Model.Load( "mount://gmod/models/weapons/" + n + ".mdl.vmdl" );
 			s += n + " error=" + m.IsError + " parts=" + ( m.Physics is null ? -1 : m.Physics.Parts.Count );
 			if ( m.Physics is not null ) foreach ( var part in m.Physics.Parts ) s += " mass=" + part.Mass;
@@ -120,11 +128,12 @@ public static class GmcPhysCheck
 		return s;
 	}
 
-	public static string GiveBms()
+	/// <summary>Gives every class containing one of the comma-separated parts.</summary>
+	public static string Give( string parts )
 	{
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
 		int ok = 0;
-		foreach ( var c in GmcWeapons.State.AllClasses.ToList() ) if ( ( c.EndsWith( "_nch" ) || c.EndsWith( "_wal" ) ) && GmcSwep.Give( player, c ) ) ok++;
+		foreach ( var c in GmcWeapons.State.AllClasses.ToList() ) if ( HasPart( c, parts ) && GmcSwep.Give( player, c ) ) ok++;
 		return "given " + ok;
 	}
 
@@ -174,27 +183,31 @@ public sealed class GmcEffectTester : Component
 {
 	public static readonly GmcEffectRun Run = new();
 
-	static string Begin( string plan )
+	/// <summary>Runs a plan on the local player; add ":wall" to an entry for a test wall. Then poll Report().</summary>
+	public static string Start( string plan )
 	{
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
 		if ( player is null ) return "no player";
 		var r = Run;
 		r.Plan.Clear(); r.Results.Clear();
-		foreach ( var p in plan.Split( ' ' ) ) r.Plan.Add( p );
+		foreach ( var p in plan.Split( ' ' ) ) if ( p != "" ) r.Plan.Add( p );
 		r.Index = -1; r.Phase = 0; r.Done = false; r.Running = true;
 		r.Home = player.WorldPosition;
+		GmcWeapons.State.KillHeldAt = Time.Now;   // a tested weapon must not kill the tester
 		if ( player.GameObject.Components.Get<GmcEffectTester>() is null ) player.GameObject.Components.Create<GmcEffectTester>();
 		return "started " + r.Plan.Count;
 	}
 
-	public static string Bms1() => Begin( "weapon_357_nch:1:0.3:1:200 weapon_crowbar_nch:1:0.4:1:50 weapon_glock17_nch:1:1:0.6:200 weapon_glock17_nch:2:1:0.6:200 weapon_mp5_nch:1:1:0.6:200 weapon_mp5_nch:2:0.3:2:300 weapon_spas12_nch:1:0.3:1:150 weapon_spas12_nch:2:0.3:1:150 weapon_crossbow_nch:1:0.3:1.5:300 weapon_rpg_nch:1:3:2.5:400" );
-	public static string Bms3() => Begin( "weapon_crossbow_nch:1:0.3:1.5:300 weapon_rpg_nch:1:3:2:400 weapon_mp5_nch:2:0.3:1.5:300" );
-	public static string Bms4() => Begin( "weapon_tripmine_nch:1:0.3:4.5:300:wall" );
-	public static string Tau() => Begin( "weapon_taucannon_nch:1:0.6:0.5:250 weapon_taucannon_wal:2:1:1.2:250" );
-	public static string M9k() => Begin( "m9k_m61_frag:1:0.2:5:250 m9k_sticky_grenade:1:0.2:5:250 m9k_nerve_gas:1:0.2:5:250 m9k_harpoon:1:0.2:2:250 m9k_rpg7:1:0.2:2.5:500 m9k_matador:1:0.2:2.5:500 m9k_m79gl:1:0.2:3:400 m9k_proxy_mine:1:0.2:3:200 m9k_machete:1:0.2:1:50" );
-	public static string Bms2() => Begin( "weapon_grenade_nch:1:0.3:5:250 weapon_hivehand_nch:1:1:2:250 weapon_shark_nch:1:0.3:5:200 weapon_satchel_nch:1:0.3:2:100 weapon_satchel_nch:2:0.3:2:100 weapon_tripmine_nch:1:0.3:2:200 weapon_gluon_nch:1:2:0.6:250 weapon_gluon_wal:1:2:0.6:250 weapon_taucannon_nch:1:1:0.6:250 weapon_taucannon_nch:2:1.2:1.5:250 weapon_taucannon_wal:1:1:0.6:250" );
 
 	public static string Report() => ( Run.Done ? "done" : "running " + ( Run.Index + 1 ) + "/" + Run.Plan.Count ) + "\n" + string.Join( "\n", Run.Results );
+
+	/// <summary>The last NPC goes too: a wounded one would shoot the tester, whose health is back to normal now.</summary>
+	static void End( Player player )
+	{
+		Run.Running = false; Run.Done = true;
+		foreach ( var n in Game.ActiveScene.GetAllComponents<Sandbox.Npcs.BaseNpc>().ToList() ) n.GameObject.Destroy();
+		player.Health = player.MaxHealth;
+	}
 
 	static double AmmoOf( GameObject player )
 	{
@@ -210,6 +223,7 @@ public sealed class GmcEffectTester : Component
 		if ( !r.Running ) return;
 		var player = GetComponent<Player>();
 		player.Health = 100000;
+		GmcWeapons.State.KillHeldAt = Time.Now;
 		var st = GmcWeapons.State;
 		double now = Time.Now;
 		// Keep aiming at the NPC's chest: it walks about.
@@ -219,7 +233,7 @@ public sealed class GmcEffectTester : Component
 		if ( r.Phase == 0 )
 		{
 			st.ForceAttack1 = false; st.ForceAttack2 = false;
-			if ( ++r.Index >= r.Plan.Count ) { r.Running = false; r.Done = true; player.Health = player.MaxHealth; return; }
+			if ( ++r.Index >= r.Plan.Count ) { End( player ); return; }
 			var p = r.Plan[r.Index].Split( ':' );
 			var inv = System.Globalization.CultureInfo.InvariantCulture;
 			r.Class = p[0]; r.Button = int.Parse( p[1] ); r.Hold = double.Parse( p[2], inv ); r.Wait = double.Parse( p[3], inv );

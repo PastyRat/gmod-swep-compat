@@ -23,7 +23,19 @@ public sealed class LuaSwep : BaseSandboxWeapon
 	[Sync( SyncFlags.FromHost )] public float LookFov { get; set; } = 62f;
 	[Sync( SyncFlags.FromHost )] public int LookSkin { get; set; }
 	[Sync( SyncFlags.FromHost )] public int LookViewSkin { get; set; }
+	[Sync( SyncFlags.FromHost )] public long LookViewBody { get; set; }                     // the view model's body groups: a byte each, value + 1, 0 for not set
 	[Sync( SyncFlags.FromHost )] public int LookTracer { get; set; } = 1;       // every how many bullets a tracer shows
+
+	// Sights and scopes (GmcSight), for the holder's screen.
+	[Sync( SyncFlags.FromHost )] public float LookAim { get; set; } = 75f;                  // ply:SetFOV; GMod's 75 is no zoom
+	[Sync( SyncFlags.FromHost )] public Vector3 LookSightPos { get; set; }                  // GetViewModelPosition, relative to the eye
+	[Sync( SyncFlags.FromHost )] public Rotation LookSightRot { get; set; } = Rotation.Identity;
+	[Sync( SyncFlags.FromHost )] public bool LookHide { get; set; }                         // ply:DrawViewModel( false )
+	[Sync( SyncFlags.FromHost )] public bool LookCross { get; set; } = true;                // SWEP.DrawCrosshair
+	[Sync( SyncFlags.FromHost )] public float LookTurn { get; set; } = 1f;                  // AdjustMouseSensitivity
+	[Sync( SyncFlags.FromHost )] public float LookSway { get; set; } = 1f;
+	[Sync( SyncFlags.FromHost )] public float LookBob { get; set; } = 1f;
+	[Sync( SyncFlags.FromHost )] public string LookHud { get; set; } = "";                  // what DrawHUD drew, for a guest
 
 	// The ammo HUD's numbers. The engine's own settings for these aren't networked.
 	[Sync( SyncFlags.FromHost )] public bool LuaUsesAmmo { get; set; }
@@ -61,6 +73,18 @@ public sealed class LuaSwep : BaseSandboxWeapon
 		if ( inst is not null ) { inst.ControlCalls++; GmcSwep.Control( inst ); }
 	}
 
+	bool FirstPerson => Owner is not null && Owner.IsValid() && Owner.Controller is not null && Owner.Controller.IsValid() && !Owner.Controller.ThirdPerson;
+
+	/// <summary>The sights' zoom. The game calls this for the weapon in the local player's hands, once the view is set up.</summary>
+	public override void OnCameraSetup( Player player, CameraComponent camera )
+	{
+		if ( FirstPerson ) camera.FieldOfView = GmcSight.Zoomed( camera.FieldOfView, GmcLooks.Of( this ).Aim );
+	}
+
+	// SWEP.DrawCrosshair = false: the game leaves the crosshair out. (Scripts can't override DrawHud: Painter is unavailable.)
+	public override bool WantsHideHud => !LookCross;
+	public override HudElement HiddenHudElements => HudElement.Crosshair;
+
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
@@ -69,6 +93,7 @@ public sealed class LuaSwep : BaseSandboxWeapon
 		GmcLooks.Update( this );        // before Lua's Deploy, so its draw animation has a model to play on
 		if ( inst is null ) GmcWeapons.ApplyEngineAmmo( this );
 		else GmcSwep.Update( this );
+		if ( Owner is not null && Owner.IsValid() && !Owner.IsProxy && Owner.GetComponent<PlayerInventory>()?.ActiveWeapon == this ) GmcLooks.Screen( this, Owner.Controller, FirstPerson );
 	}
 
 	protected override void OnDisabled()
@@ -76,6 +101,7 @@ public sealed class LuaSwep : BaseSandboxWeapon
 		// A holstered weapon's GameObject is disabled, so OnUpdate stops: holster and hide here.
 		base.OnDisabled();
 		GmcSwep.Disabled( this );
+		GmcLooks.ScreenOff( this );
 	}
 
 	protected override void OnDestroy()
@@ -246,16 +272,23 @@ public static class GmcSwep
 		if ( active && !inst.Deployed )
 		{
 			inst.Deployed = true;
+			GmcSight.Reset( inst );
+			GmcClient.Of( inst );
+			GmcClient.Call( inst, "Deploy" );
 			GmcWeapons.CallSwep( inst, "Deploy", null );
 		}
 		else if ( !active && inst.Deployed )
 		{
 			inst.Deployed = false;
+			GmcClient.Call( inst, "Holster" );
 			GmcWeapons.CallSwep( inst, "Holster", null );
+			GmcSight.Reset( inst );
 		}
-		if ( active ) GmcWeapons.CallSwep( inst, "Think", null );
+		// The client's run comes first: it must see the values from before the server's run changes them.
+		if ( active ) { GmcClient.Call( inst, "Think" ); GmcWeapons.CallSwep( inst, "Think", null ); }
 		bool guest = active && RemoteHeld( inst );
 		if ( guest ) Control( inst );        // the engine only runs OnControl on the holder's own machine
+		if ( active ) GmcSight.Update( inst, player );
 		if ( active ) PlayViewModelEvents( w, inst );
 		// GMod calls SWEP:PreDrawViewModel( vm, weapon, ply ) every frame it draws the view model (skins, materials).
 		if ( active && ( guest || inst.Vm is not null && inst.Vm.IsValid() ) && inst.Ent.Fields.RawGetStr( "PreDrawViewModel" ) is not null )
@@ -300,13 +333,16 @@ public static class GmcSwep
 		if ( inst.Deployed )
 		{
 			inst.Deployed = false;
+			GmcClient.Call( inst, "Holster" );
 			GmcWeapons.CallSwep( inst, "Holster", null );
+			GmcSight.Reset( inst );
 		}
 	}
 
 	/// <summary>Input for the active weapon: GMod's +attack / +attack2 / reload rules.</summary>
 	public static void Control( GmcSwepInst inst )
 	{
+		if ( inst?.Ent is null ) return;      // its Lua class is gone
 		double now = GmcApi.State.Now;
 		var fields = inst.Ent.Fields;
 		var p = fields.RawGetStr( "Primary" ) as LuaTable;
@@ -332,11 +368,15 @@ public static class GmcSwep
 		if ( down2 && ( auto2 || !inst.Latched2 ) && now >= inst.Next2 )
 		{
 			inst.Latched2 = true;
+			GmcClient.Call( inst, "SecondaryAttack" );
 			GmcWeapons.CallSwep( inst, "SecondaryAttack", null );
 		}
 		// GMod calls SWEP:Reload every tick while the reload key is held.
 		if ( GmcInput.Down( holder, "Reload" ) )
+		{
+			GmcClient.Call( inst, "Reload" );
 			GmcWeapons.CallSwep( inst, "Reload", null );
+		}
 	}
 
 
@@ -367,8 +407,21 @@ public static class GmcSwep
 		var m = Model.Load( path );
 		if ( m is null || m.IsError ) return null;
 		State.Models[path] = m;
+		foreach ( var part in m.Materials ) BlankMissing( part );
 		return m;
 	}
+
+	/// <summary>
+	/// An unlit material without a $basetexture (scope glass that only reflects) is as good as invisible in Source; the mount
+	/// shows its "missing texture" squares. The material is the mount's own, shared by all models that use it.
+	/// </summary>
+	static void BlankMissing( Material m )
+	{
+		if ( m is not null && m.ShaderName.EndsWith( "unlitgeneric.shader" ) && m.GetTexture( "g_tColor" ) is null ) m.Set( "g_tColor", Clear() );
+	}
+
+	/// <summary>Black with alpha 0: nothing in both blend modes (Texture.Transparent is white, which additive materials add).</summary>
+	static Texture Clear() => Texture.Create( 1, 1 ).WithData( new byte[] { 0, 0, 0, 0 } ).Finish();
 
 	/// <summary>True once a model has been asked for several times without success.</summary>
 	public static bool Missing( string luaPath )
@@ -676,12 +729,34 @@ public static class GmcSpawnMenu
 		var titles = GmcState.Box.AddonTitles;
 		foreach ( var id in titles.Keys.OrderBy( k => k ).ToList() )
 		{
-			var name = id == "gmod" ? "Garry's Mod" : titles[id].Replace( "/", " " ).Trim();
+			var name = id == "gmod" ? "Garry's Mod" : ShortTitle( titles, id ).Replace( "/", " " ).Trim();
 			if ( name == "" ) name = id;
 			if ( !used.Add( name.ToLowerInvariant() ) ) { name += " (" + id + ")"; used.Add( name.ToLowerInvariant() ); }
 			folders[id] = name;
 		}
 		return folders;
+	}
+
+	/// <summary>
+	/// The sidebar shows about 15 letters of a name. In a series ("Some Long Game: Pistols", "Some Long Game: Rifles") those
+	/// are all the same, so the shared words go to the end: "Pistols (Some Long Game)".
+	/// </summary>
+	static string ShortTitle( Dictionary<string, string> titles, string id )
+	{
+		var title = titles[id];
+		int shared = 0;
+		foreach ( var other in titles.Keys ) if ( other != id ) shared = Math.Max( shared, SharedWords( title, titles[other] ) );
+		if ( shared < 12 ) return title;
+		var rest = title.Substring( shared ).Trim();
+		return rest == "" ? title : rest + " (" + title.Substring( 0, shared ).Trim().TrimEnd( ':', '-', '|' ).Trim() + ")";
+	}
+
+	/// <summary>How many letters of whole words two titles begin with alike.</summary>
+	static int SharedWords( string a, string b )
+	{
+		int words = 0;
+		for ( int i = 0; i < a.Length && i < b.Length && a[i] == b[i]; i++ ) if ( a[i] == ' ' ) words = i + 1;
+		return words;
 	}
 
 	public static string FolderOf( Dictionary<string, string> folders, string luaClass )
@@ -876,12 +951,14 @@ public static class GmcLooks
 		if ( w.LookWorld != world ) w.LookWorld = world;
 		if ( w.LookView != view ) w.LookView = view;
 		if ( w.LookHold != inst.HoldType ) w.LookHold = inst.HoldType;
-		bool flip = LuaOps.Truthy( f.RawGetStr( "ViewModelFlip" ) );
+		var c = inst.Client?.Fields ?? f;      // many weapons set these two in an "if CLIENT" block
+		bool flip = LuaOps.Truthy( c.RawGetStr( "ViewModelFlip" ) );
 		if ( w.LookFlip != flip ) w.LookFlip = flip;
-		float fov = LuaOps.ToNumberObj( f.RawGetStr( "ViewModelFOV" ) ) is double d && d > 0 ? (float)d : 62f;
+		float fov = LuaOps.ToNumberObj( c.RawGetStr( "ViewModelFOV" ) ) is double d && d > 0 ? (float)d : 62f;
 		if ( w.LookFov != fov ) w.LookFov = fov;
 		if ( w.LookSkin != inst.Skin ) w.LookSkin = inst.Skin;
 		if ( w.LookViewSkin != inst.VmSkin ) w.LookViewSkin = inst.VmSkin;
+		if ( w.LookViewBody != inst.VmBody ) w.LookViewBody = inst.VmBody;
 		var title = State.Titles.TryGetValue( inst.ClassName, out var t ) ? t : inst.ClassName;
 		if ( w.LookTitle != title ) w.LookTitle = title;
 	}
@@ -898,6 +975,7 @@ public static class GmcLooks
 		Hold( w );
 		Dropped( w, look );
 		World( w, look );
+		Ease( w, look );
 		View( w, look );
 	}
 
@@ -1042,11 +1120,12 @@ public static class GmcLooks
 	{
 		var go = w.ViewModel;
 		if ( go is null || !go.IsValid() ) { look.ViewGo = null; look.Vm = null; look.VmObject = null; return; }
-		if ( look.ViewGo != go ) { look.ViewGo = go; look.ViewPath = null; look.ViewSkin = -1; look.Vm = null; look.VmObject = null; look.ViewFallback = false; }
+		if ( look.ViewGo != go ) { look.ViewGo = go; look.ViewPath = null; look.ViewSkin = -1; look.ViewBody = 0; look.Vm = null; look.VmObject = null; look.ViewFallback = false; }
 		var root = go.GetComponent<ViewModel>( true );
 		var r = root?.Renderer;
 		if ( r is null || !r.IsValid() ) return;
-		float fov = Fov( w.LookFov );
+		// Source narrows the view model's field of view by as many degrees as the player's.
+		float fov = Fov( w.LookFov - ( 75f - look.Aim ) );
 		if ( root.FieldOfView != fov ) root.FieldOfView = fov;
 
 		if ( look.ViewPath != w.LookView )
@@ -1055,15 +1134,11 @@ public static class GmcLooks
 			if ( model is not null && model.BoneCount > 0 )
 			{
 				look.ViewPath = w.LookView;          // set first: a failure below must not repeat every frame
-				look.ViewSkin = -1;
+				look.ViewSkin = -1; look.ViewBody = 0;
 				look.ViewFallback = false;
 				look.VmObject = r.GameObject;
 				try
 				{
-					r.LocalPosition = Vector3.Zero;
-					r.LocalRotation = Rotation.Identity;
-					// SWEP.ViewModelFlip: GMod mirrors left-handed (CS:S) view models. On the child: the root's scale is the engine's.
-					r.LocalScale = w.LookFlip ? new Vector3( 1f, -1f, 1f ) : Vector3.One;
 					r.Model = model;
 					var vm = r.GameObject.GetComponent<Source1.ViewModel>( true );
 					if ( vm is not null ) vm.Destroy();
@@ -1096,8 +1171,82 @@ public static class GmcLooks
 			}
 		}
 		if ( look.ViewSkin != w.LookViewSkin && look.Vm is not null ) { look.ViewSkin = w.LookViewSkin; GmcWeapons.ApplySkin( r, w.LookViewSkin ); }
+		if ( look.ViewBody != w.LookViewBody && look.Vm is not null ) { look.ViewBody = w.LookViewBody; GmcWeapons.ApplyBody( r, w.LookViewBody ); }
+		Sights( w, look, go, root, r );
 		var at = r.GetAttachment( "1" ) ?? r.GetAttachment( "muzzle" );
 		if ( at is not null && root.MuzzleGameObject.IsValid() ) root.MuzzleGameObject.WorldTransform = at.Value.WithScale( 1f );
+	}
+
+	/// <summary>The host's values as they are; on a guest they arrive a few times a second, so they are eased.</summary>
+	static void Ease( LuaSwep w, GmcLook look )
+	{
+		float t = Networking.IsHost ? 1f : MathF.Min( 1f, Time.Delta * 20f );
+		look.Aim = t >= 1f || MathF.Abs( look.Aim - w.LookAim ) < 0.05f ? w.LookAim : look.Aim + ( w.LookAim - look.Aim ) * t;
+		look.SightPos = t >= 1f ? w.LookSightPos : Vector3.Lerp( look.SightPos, w.LookSightPos, t );
+		look.SightRot = t >= 1f ? w.LookSightRot : Rotation.Slerp( look.SightRot, w.LookSightRot, t );
+	}
+
+	const string HiddenTag = "gmc_scoped";
+
+	/// <summary>
+	/// Moves the gun to where GetViewModelPosition wants it, hides it behind a scope, and steadies it. The model sits on a
+	/// child of the engine's view model, whose depth (x) the engine stretches to keep the gun's size when the camera's field
+	/// of view differs. The child is turned inside that stretch, so its axes are worked out stretched: turned plainly, the
+	/// sights would point past the middle of the screen.
+	/// </summary>
+	static void Sights( LuaSwep w, GmcLook look, GameObject go, ViewModel root, SkinnedModelRenderer r )
+	{
+		var camera = w.Scene.Camera;
+		if ( camera is not null && !camera.RenderExcludeTags.Has( HiddenTag ) ) camera.RenderExcludeTags.Add( HiddenTag );
+		if ( go.Tags.Has( HiddenTag ) != w.LookHide ) go.Tags.Set( HiddenTag, w.LookHide );
+		root.LookInertiaAmount = w.LookSway;
+		root.MovementBob = w.LookBob > 0.3f;
+		if ( look.ViewFallback || look.ViewPath is null ) return;
+
+		var pos = look.SightPos;
+		var rot = look.SightRot;
+		// SWEP.ViewModelFlip: GMod mirrors left-handed (CS:S) view models, after placing them.
+		if ( w.LookFlip ) { pos = new Vector3( pos.x, -pos.y, pos.z ); rot = new Rotation( -rot.x, rot.y, -rot.z, rot.w ); }
+		float s = root.WorldScale.x;
+		if ( s < 0.01f ) s = 1f;
+		// The engine frames the gun at 60 to 120 degrees only. Zoomed in, Source's is far narrower: the depth takes the rest.
+		float k = MathF.Tan( root.FieldOfView * MathF.PI / 360f ) / MathF.Tan( root.FieldOfView.Clamp( 60f, 120f ) * MathF.PI / 360f );
+		float scale = s;
+		s *= k;
+		var forward = rot.Forward; var up = rot.Up;
+		forward = new Vector3( forward.x * s, forward.y, forward.z );
+		up = new Vector3( up.x * s, up.y, up.z );
+		r.LocalPosition = pos.WithX( pos.x * k );
+		r.LocalRotation = Rotation.LookAt( forward, up );
+		r.LocalScale = new Vector3( forward.Length / scale, w.LookFlip ? -1f : 1f, 1f );
+	}
+
+	/// <summary>For the weapon in this machine's player's hands: shows what its DrawHUD drew, and slows turning while zoomed in.</summary>
+	public static void Screen( LuaSwep w, PlayerController controller, bool firstPerson )
+	{
+		var look = Of( w );
+		if ( !Networking.IsHost && look.HudText != w.LookHud ) { look.HudText = w.LookHud; look.Hud = GmcDraw.FromText( w.LookHud ); look.HudW = 1920; look.HudH = 1080; }
+		GmcDraw.Paint( firstPerson ? look.Hud : null, look.HudW, look.HudH );
+		Turn( look, controller, firstPerson ? w.LookTurn : 1f );
+	}
+
+	/// <summary>Put away: nothing of it stays on the screen.</summary>
+	public static void ScreenOff( LuaSwep w )
+	{
+		var look = Of( w );
+		if ( look.Turning is null ) return;       // it never was in this machine's player's hands
+		GmcDraw.Paint( null, 0, 0 );
+		Turn( look, look.Turning, 1f );
+		look.Turning = null;
+	}
+
+	static void Turn( GmcLook look, PlayerController controller, float by )
+	{
+		if ( controller is null || !controller.IsValid() ) return;
+		if ( look.Turning != controller ) { look.Turning = controller; look.TurnBy = 1f; }
+		if ( look.TurnBy == by || by <= 0f ) return;
+		controller.LookSensitivity *= by / look.TurnBy;      // relative, so somebody else's setting survives
+		look.TurnBy = by;
 	}
 
 	// ---- animations and effects ------------------------------------------------------------
@@ -1136,9 +1285,9 @@ public static class GmcInput
 {
 	static bool Guest( Player p ) => p is not null && p.IsValid() && p.IsProxy;
 
-	public static bool Down( Player p, string action ) => Guest( p ) ? p.Network.Owner?.Down( action ) == true : Input.Down( action );
-	public static bool Pressed( Player p, string action ) => Guest( p ) ? p.Network.Owner?.Pressed( action ) == true : Input.Pressed( action );
-	public static bool Released( Player p, string action ) => Guest( p ) ? p.Network.Owner?.Released( action ) == true : Input.Released( action );
+	public static bool Down( Player p, string action ) => Guest( p ) ? p.Network.Owner?.Down( action ) == true : Input.Down( action ) || GmcWeapons.State.TestDown.Contains( "," + action + "," );
+	public static bool Pressed( Player p, string action ) => Guest( p ) ? p.Network.Owner?.Pressed( action ) == true : Input.Pressed( action ) || GmcWeapons.State.TestPressed.Contains( "," + action + "," );
+	public static bool Released( Player p, string action ) => Guest( p ) ? p.Network.Owner?.Released( action ) == true : Input.Released( action ) || GmcWeapons.State.TestReleased.Contains( "," + action + "," );
 }
 
 /// <summary>Bullet presentation spawned directly: tracers, muzzle flashes and surface impacts.</summary>

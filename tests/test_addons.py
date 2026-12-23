@@ -52,6 +52,20 @@ class SpawnIcons(unittest.TestCase):
         self.assertIsNone(ga.spawn_icon("materials/models/x.vmt", vmt))
 
 
+class HudMaterials(unittest.TestCase):
+    def test_texture_and_flags(self):
+        vmt = b'"UnlitTwoTexture"\r\n{\r\n\t"$baseTexture" "Scope\\dot"\r\n\t"$additive" "1"\r\n\t$vertexcolor 1\r\n}'
+        self.assertEqual(ga.hud_material("materials/scope/Red_Dot.vmt", vmt), ("scope/red_dot", "materials/scope/dot.vtf", "va"))
+        plain = b"UnlitGeneric {\n$basetexture scope/lens\n$translucent 1\n$additive 0\n}"
+        self.assertEqual(ga.hud_material("materials/scope/lens.vmt", plain), ("scope/lens", "materials/scope/lens.vtf", ""))
+        self.assertIsNone(ga.hud_material("materials/models/gun/body.vmt", vmt))
+        self.assertIsNone(ga.hud_material("materials/scope/none.vmt", b"UnlitGeneric {}"))
+
+    def test_text(self):
+        self.assertEqual(ga.materials_text({"b": ("materials/b.vtf", ""), "a": ("materials/a.vtf", "v")}),
+                         "a\tmaterials/a.vtf\tv\nb\tmaterials/b.vtf\t\n")
+
+
 class Package(unittest.TestCase):
     def test_shared_lua_runs_where_the_realms_own_file_is_missing(self):
         cases = {"both": (["init.lua", "cl_init.lua"], None), "none": ([], "shared"),
