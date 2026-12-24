@@ -297,7 +297,7 @@ public static class LuaStdlib
 		if ( fn < 400 ) return Os( f, fn, a );
 		if ( fn < 500 ) return Bit( f, fn, a );
 		if ( fn < 600 ) return Debug( f, fn, a );
-		if ( fn == CoRunning ) return R( null );
+		if ( fn == 601 /*CoRunning*/ ) return R( null );
 		if ( fn >= 700 ) return Debug( f, fn, a );      // module system (lives in Debug's switch)
 		throw new LuaError( "coroutines are not supported yet ('coroutine." + f.Name + "')" );
 	}
@@ -308,7 +308,7 @@ public static class LuaStdlib
 	{
 		switch ( fn )
 		{
-			case Assert:
+			case 1 /*Assert*/:
 			{
 				CheckAny( a, 0, f );
 				if ( LuaOps.Truthy( a[0] ) ) return a;
@@ -316,37 +316,37 @@ public static class LuaStdlib
 				if ( a.Length > 1 && a[1] is not null ) throw new LuaError( a[1], 0 );
 				throw new LuaError( "assertion failed!" );
 			}
-			case Error:
+			case 2 /*Error*/:
 			{
 				var value = LuaOps.At( a, 0 );
 				int level = OptInt( a, 1, f, 1 );
 				throw new LuaError( value, value is string ? level : 0 );
 			}
-			case Ipairs:
+			case 3 /*Ipairs*/:
 			{
 				CheckAny( a, 0, f );
 				f.Env.IpairsIter ??= new LuaBuiltin( f.Env, IpairsIterFn, "ipairs_iterator" );
 				return new object[] { f.Env.IpairsIter, a[0], LuaOps.Zero };
 			}
-			case IpairsIterFn:
+			case 4 /*IpairsIterFn*/:
 			{
 				int i = CheckInt( a, 1, f ) + 1;
 				var t = LuaOps.At( a, 0 );
 				var v = t is LuaTable tt ? tt.RawGetInt( i ) : LuaOps.Index( t, LuaOps.Num( i ) );
 				return v is null ? R( null ) : R( LuaOps.Num( i ), v );
 			}
-			case Pairs:
+			case 5 /*Pairs*/:
 			{
 				var t = CheckTable( a, 0, f );
-				return new object[] { f.Env.G.RawGetStr( "next" ) is LuaBuiltin nb && nb.Fn == NextFn ? nb : new LuaBuiltin( f.Env, NextFn, "next" ), t, null };
+				return new object[] { f.Env.G.RawGetStr( "next" ) is LuaBuiltin nb && nb.Fn == 6 /*NextFn*/ ? nb : new LuaBuiltin( f.Env, NextFn, "next" ), t, null };
 			}
-			case NextFn:
+			case 6 /*NextFn*/:
 			{
 				var t = CheckTable( a, 0, f );
 				int pos = t.NextAfter( LuaOps.At( a, 1 ) );
 				return pos < 0 ? R( null ) : R( t.KeyAt( pos ), t.ValueAt( pos ) );
 			}
-			case Pcall:
+			case 7 /*Pcall*/:
 			{
 				CheckAny( a, 0, f );
 				try
@@ -360,7 +360,7 @@ public static class LuaStdlib
 				catch ( LuaError e ) { return R( LuaOps.False, e.Value ); }
 				catch ( Exception e ) { return R( LuaOps.False, e.Message ); }
 			}
-			case Xpcall:
+			case 8 /*Xpcall*/:
 			{
 				CheckAny( a, 1, f );
 				try
@@ -375,12 +375,12 @@ public static class LuaStdlib
 				{
 					var le = e as LuaError ?? new LuaError( e.Message, 0 );
 					// debug.traceback as the handler: give it the frames the error collected.
-					if ( a[1] is LuaBuiltin hb && hb.Fn == DTraceback && le.Value is string )
+					if ( a[1] is LuaBuiltin hb && hb.Fn == 500 /*DTraceback*/ && le.Value is string )
 						return R( LuaOps.False, le.Traceback() );
 					return R( LuaOps.False, LuaOps.Call1( a[1], le.Value ) );
 				}
 			}
-			case Print:
+			case 9 /*Print*/:
 			{
 				var sb = new System.Text.StringBuilder();
 				for ( int i = 0; i < a.Length; i++ )
@@ -391,21 +391,21 @@ public static class LuaStdlib
 				f.Env.Print( sb.ToString() );
 				return LuaOps.Empty;
 			}
-			case RawEqual:
+			case 10 /*RawEqual*/:
 				return R( LuaOps.Bool( LuaOps.RawEquals( LuaOps.At( a, 0 ), LuaOps.At( a, 1 ) ) ) );
-			case RawGet:
+			case 11 /*RawGet*/:
 				return R( CheckTable( a, 0, f ).RawGet( LuaOps.At( a, 1 ) ) );
-			case RawSet:
+			case 12 /*RawSet*/:
 				CheckTable( a, 0, f ).RawSet( LuaOps.At( a, 1 ), LuaOps.At( a, 2 ) );
 				return R( a[0] );
-			case RawLen:
+			case 24 /*RawLen*/:
 			{
 				var v = LuaOps.At( a, 0 );
 				if ( v is LuaTable t ) return N( t.Length() );
 				if ( v is string s ) return N( s.Length );
 				throw BadArg( 1, f, "table or string expected" );
 			}
-			case Select:
+			case 13 /*Select*/:
 			{
 				var n = LuaOps.At( a, 0 );
 				if ( n is string s && s == "#" ) return N( a.Length - 1 );
@@ -415,7 +415,7 @@ public static class LuaStdlib
 				if ( i < 1 ) throw BadArg( 1, f, "index out of range" );
 				return LuaOps.Rest( a, i );
 			}
-			case SetMetatable:
+			case 14 /*SetMetatable*/:
 			{
 				var t = CheckTable( a, 0, f );
 				var mt = LuaOps.At( a, 1 );
@@ -424,13 +424,13 @@ public static class LuaStdlib
 				t.Meta = (LuaTable)mt;
 				return R( t );
 			}
-			case GetMetatable:
+			case 15 /*GetMetatable*/:
 			{
 				var mt = LuaOps.GetMeta( LuaOps.At( a, 0 ) );
 				if ( mt is null ) return R( null );
 				return R( mt.RawGetStr( "__metatable" ) ?? mt );
 			}
-			case ToNumber:
+			case 16 /*ToNumber*/:
 			{
 				var v = LuaOps.At( a, 0 );
 				var b = LuaOps.At( a, 1 );
@@ -439,13 +439,13 @@ public static class LuaStdlib
 				if ( bas < 2 || bas > 36 ) throw BadArg( 2, f, "base out of range" );
 				return R( ParseInBase( LuaOps.ToStringRaw( v ).Trim(), bas ) );
 			}
-			case ToString:
+			case 17 /*ToString*/:
 				CheckAny( a, 0, f );
 				return R( LuaOps.ToStr( a[0] ) );
-			case Type:
+			case 18 /*Type*/:
 				CheckAny( a, 0, f );
 				return R( LuaOps.TypeName( a[0] ) );
-			case Unpack:
+			case 19 /*Unpack*/:
 			{
 				var t = CheckTable( a, 0, f );
 				int i = OptInt( a, 1, f, 1 );
@@ -456,14 +456,14 @@ public static class LuaStdlib
 				for ( int k = i; k <= j; k++ ) r[k - i] = t.RawGetInt( k );
 				return r;
 			}
-			case GetFenv:
+			case 20 /*GetFenv*/:
 				return R( f.Env.G );
-			case SetFenv:
+			case 21 /*SetFenv*/:
 				// Function environments aren't supported: the function keeps using _G.
 				return R( LuaOps.At( a, 0 ) );
-			case CollectGarbage:
+			case 22 /*CollectGarbage*/:
 				return R( LuaOps.Zero );
-			case NoLoad:
+			case 23 /*NoLoad*/:
 				if ( f.Name == "require" ) throw new LuaError( "require is not supported ('" + LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) + "')" );
 				return R( null, "loading Lua code at runtime is not supported (" + f.Name + ")" );
 		}
@@ -497,7 +497,7 @@ public static class LuaStdlib
 	{
 		switch ( fn )
 		{
-			case TConcat:
+			case 100 /*TConcat*/:
 			{
 				var t = CheckTable( a, 0, f );
 				var sep = OptString( a, 1, f, "" );
@@ -514,7 +514,7 @@ public static class LuaStdlib
 				}
 				return R( sb.ToString() );
 			}
-			case TInsert:
+			case 101 /*TInsert*/:
 			{
 				var t = CheckTable( a, 0, f );
 				int n = t.Length();
@@ -529,7 +529,7 @@ public static class LuaStdlib
 				t.RawSet( LuaOps.Num( pos ), a[2] );
 				return LuaOps.Empty;
 			}
-			case TRemove:
+			case 102 /*TRemove*/:
 			{
 				var t = CheckTable( a, 0, f );
 				int n = t.Length();
@@ -540,7 +540,7 @@ public static class LuaStdlib
 				if ( pos <= n ) t.SetInt( n, null );
 				return R( removed );
 			}
-			case TSort:
+			case 103 /*TSort*/:
 			{
 				var t = CheckTable( a, 0, f );
 				var comp = LuaOps.At( a, 1 );
@@ -552,7 +552,7 @@ public static class LuaStdlib
 				for ( int k = 0; k < n; k++ ) t.SetInt( k + 1, items[k] );
 				return LuaOps.Empty;
 			}
-			case TMaxn:
+			case 104 /*TMaxn*/:
 			{
 				var t = CheckTable( a, 0, f );
 				double max = 0;
@@ -560,7 +560,7 @@ public static class LuaStdlib
 					if ( t.KeyAt( pos ) is double d && d > max ) max = d;
 				return N( max );
 			}
-			case TGetn:
+			case 105 /*TGetn*/:
 				return N( CheckTable( a, 0, f ).Length() );
 		}
 		throw new LuaError( "unknown builtin " + fn );
@@ -607,36 +607,36 @@ public static class LuaStdlib
 	{
 		switch ( fn )
 		{
-			case MAbs: return N( Math.Abs( CheckNumber( a, 0, f ) ) );
-			case MCeil: return N( Math.Ceiling( CheckNumber( a, 0, f ) ) );
-			case MFloor: return N( Math.Floor( CheckNumber( a, 0, f ) ) );
-			case MSqrt: return N( Math.Sqrt( CheckNumber( a, 0, f ) ) );
-			case MSin: return N( Math.Sin( CheckNumber( a, 0, f ) ) );
-			case MCos: return N( Math.Cos( CheckNumber( a, 0, f ) ) );
-			case MTan: return N( Math.Tan( CheckNumber( a, 0, f ) ) );
-			case MAsin: return N( Math.Asin( CheckNumber( a, 0, f ) ) );
-			case MAcos: return N( Math.Acos( CheckNumber( a, 0, f ) ) );
-			case MAtan: return N( Math.Atan( CheckNumber( a, 0, f ) ) );
-			case MAtan2: return N( Math.Atan2( CheckNumber( a, 0, f ), CheckNumber( a, 1, f ) ) );
-			case MExp: return N( Math.Exp( CheckNumber( a, 0, f ) ) );
-			case MLog:
+			case 200 /*MAbs*/: return N( Math.Abs( CheckNumber( a, 0, f ) ) );
+			case 201 /*MCeil*/: return N( Math.Ceiling( CheckNumber( a, 0, f ) ) );
+			case 202 /*MFloor*/: return N( Math.Floor( CheckNumber( a, 0, f ) ) );
+			case 203 /*MSqrt*/: return N( Math.Sqrt( CheckNumber( a, 0, f ) ) );
+			case 204 /*MSin*/: return N( Math.Sin( CheckNumber( a, 0, f ) ) );
+			case 205 /*MCos*/: return N( Math.Cos( CheckNumber( a, 0, f ) ) );
+			case 206 /*MTan*/: return N( Math.Tan( CheckNumber( a, 0, f ) ) );
+			case 207 /*MAsin*/: return N( Math.Asin( CheckNumber( a, 0, f ) ) );
+			case 208 /*MAcos*/: return N( Math.Acos( CheckNumber( a, 0, f ) ) );
+			case 209 /*MAtan*/: return N( Math.Atan( CheckNumber( a, 0, f ) ) );
+			case 210 /*MAtan2*/: return N( Math.Atan2( CheckNumber( a, 0, f ), CheckNumber( a, 1, f ) ) );
+			case 211 /*MExp*/: return N( Math.Exp( CheckNumber( a, 0, f ) ) );
+			case 212 /*MLog*/:
 			{
 				double x = CheckNumber( a, 0, f );
 				if ( LuaOps.At( a, 1 ) is null ) return N( Math.Log( x ) );
 				double b = CheckNumber( a, 1, f );
 				return N( b == 10 ? Math.Log10( x ) : b == 2 ? Math.Log2( x ) : Math.Log( x ) / Math.Log( b ) );
 			}
-			case MLog10: return N( Math.Log10( CheckNumber( a, 0, f ) ) );
-			case MPow: return N( Math.Pow( CheckNumber( a, 0, f ), CheckNumber( a, 1, f ) ) );
-			case MFmod: return N( CheckNumber( a, 0, f ) % CheckNumber( a, 1, f ) );
-			case MModf:
+			case 213 /*MLog10*/: return N( Math.Log10( CheckNumber( a, 0, f ) ) );
+			case 214 /*MPow*/: return N( Math.Pow( CheckNumber( a, 0, f ), CheckNumber( a, 1, f ) ) );
+			case 215 /*MFmod*/: return N( CheckNumber( a, 0, f ) % CheckNumber( a, 1, f ) );
+			case 216 /*MModf*/:
 			{
 				double x = CheckNumber( a, 0, f );
 				double ip = double.IsInfinity( x ) ? x : Math.Truncate( x );
 				double fp = double.IsInfinity( x ) ? 0 : x - ip;
 				return R( LuaOps.Num( ip ), LuaOps.Num( fp ) );
 			}
-			case MFrexp:
+			case 217 /*MFrexp*/:
 			{
 				double x = CheckNumber( a, 0, f );
 				if ( x == 0 || double.IsNaN( x ) || double.IsInfinity( x ) ) return R( LuaOps.Num( x ), LuaOps.Zero );
@@ -647,19 +647,19 @@ public static class LuaStdlib
 				else if ( Math.Abs( m ) < 0.5 ) { m *= 2; e--; }
 				return R( LuaOps.Num( m ), LuaOps.Num( e ) );
 			}
-			case MLdexp: return N( CheckNumber( a, 0, f ) * Math.Pow( 2, CheckInt( a, 1, f ) ) );
-			case MMin:
-			case MMax:
+			case 218 /*MLdexp*/: return N( CheckNumber( a, 0, f ) * Math.Pow( 2, CheckInt( a, 1, f ) ) );
+			case 219 /*MMin*/:
+			case 220 /*MMax*/:
 			{
 				double best = CheckNumber( a, 0, f );
 				for ( int i = 1; i < a.Length; i++ )
 				{
 					double v = CheckNumber( a, i, f );
-					if ( fn == MMin ? v < best : v > best ) best = v;
+					if ( fn == 219 /*MMin*/ ? v < best : v > best ) best = v;
 				}
 				return N( best );
 			}
-			case MRandom:
+			case 221 /*MRandom*/:
 			{
 				var rnd = LuaOps.S.Random;
 				if ( a.Length == 0 ) return N( rnd.NextDouble() );
@@ -673,14 +673,14 @@ public static class LuaStdlib
 				if ( lo > hi ) throw BadArg( a.Length == 1 ? 1 : 2, f, "interval is empty" );
 				return N( Math.Floor( lo + rnd.NextDouble() * ( hi - lo + 1 ) ) );
 			}
-			case MRandomseed:
+			case 222 /*MRandomseed*/:
 				LuaOps.S.Random = new Random( (int)( (long)CheckNumber( a, 0, f ) & 0x7fffffff ) );
 				return LuaOps.Empty;
-			case MDeg: return N( CheckNumber( a, 0, f ) * ( 180.0 / 3.141592653589793 ) );
-			case MRad: return N( CheckNumber( a, 0, f ) * ( 3.141592653589793 / 180.0 ) );
-			case MSinh: return N( Math.Sinh( CheckNumber( a, 0, f ) ) );
-			case MCosh: return N( Math.Cosh( CheckNumber( a, 0, f ) ) );
-			case MTanh: return N( Math.Tanh( CheckNumber( a, 0, f ) ) );
+			case 223 /*MDeg*/: return N( CheckNumber( a, 0, f ) * ( 180.0 / 3.141592653589793 ) );
+			case 224 /*MRad*/: return N( CheckNumber( a, 0, f ) * ( 3.141592653589793 / 180.0 ) );
+			case 225 /*MSinh*/: return N( Math.Sinh( CheckNumber( a, 0, f ) ) );
+			case 226 /*MCosh*/: return N( Math.Cosh( CheckNumber( a, 0, f ) ) );
+			case 227 /*MTanh*/: return N( Math.Tanh( CheckNumber( a, 0, f ) ) );
 		}
 		throw new LuaError( "unknown builtin " + fn );
 	}
@@ -691,15 +691,15 @@ public static class LuaStdlib
 	{
 		switch ( fn )
 		{
-			case OTime:
+			case 300 /*OTime*/:
 			{
 				if ( LuaOps.At( a, 0 ) is LuaTable t ) return N( TimeFromTable( t ) );
 				return N( DateTimeOffset.UtcNow.ToUnixTimeSeconds() );
 			}
-			case OClock: return N( LuaOps.S.Clock.Elapsed.TotalSeconds );
-			case ODifftime: return N( CheckNumber( a, 0, f ) - OptNumber( a, 1, f, 0 ) );
-			case OGetenv: return R( null );
-			case ODate:
+			case 301 /*OClock*/: return N( LuaOps.S.Clock.Elapsed.TotalSeconds );
+			case 303 /*ODifftime*/: return N( CheckNumber( a, 0, f ) - OptNumber( a, 1, f, 0 ) );
+			case 304 /*OGetenv*/: return R( null );
+			case 302 /*ODate*/:
 				return R( Date( f, a ) );
 		}
 		throw new LuaError( "unknown builtin " + fn );
@@ -812,8 +812,8 @@ public static class LuaStdlib
 	{
 		switch ( fn )
 		{
-			case BTobit: return B( ToBit( CheckNumber( a, 0, f ) ) );
-			case BTohex:
+			case 400 /*BTobit*/: return B( ToBit( CheckNumber( a, 0, f ) ) );
+			case 401 /*BTohex*/:
 			{
 				int x = ToBit( CheckNumber( a, 0, f ) );
 				int n = LuaOps.At( a, 1 ) is null ? 8 : ToBit( CheckNumber( a, 1, f ) );
@@ -823,31 +823,31 @@ public static class LuaStdlib
 				var hex = ( (uint)x ).ToString( upper ? "X8" : "x8" );
 				return R( hex.Substring( 8 - n ) );
 			}
-			case BNot: return B( ~ToBit( CheckNumber( a, 0, f ) ) );
-			case BAnd:
-			case BOr:
-			case BXor:
+			case 402 /*BNot*/: return B( ~ToBit( CheckNumber( a, 0, f ) ) );
+			case 403 /*BAnd*/:
+			case 404 /*BOr*/:
+			case 405 /*BXor*/:
 			{
 				int acc = ToBit( CheckNumber( a, 0, f ) );
 				for ( int i = 1; i < a.Length; i++ )
 				{
 					int v = ToBit( CheckNumber( a, i, f ) );
-					acc = fn == BAnd ? acc & v : fn == BOr ? acc | v : acc ^ v;
+					acc = fn == 403 /*BAnd*/ ? acc & v : fn == 404 /*BOr*/ ? acc | v : acc ^ v;
 				}
 				return B( acc );
 			}
-			case BLshift: return B( ToBit( CheckNumber( a, 0, f ) ) << ( ToBit( CheckNumber( a, 1, f ) ) & 31 ) );
-			case BRshift: return B( (int)( (uint)ToBit( CheckNumber( a, 0, f ) ) >> ( ToBit( CheckNumber( a, 1, f ) ) & 31 ) ) );
-			case BArshift: return B( ToBit( CheckNumber( a, 0, f ) ) >> ( ToBit( CheckNumber( a, 1, f ) ) & 31 ) );
-			case BRol:
-			case BRor:
+			case 406 /*BLshift*/: return B( ToBit( CheckNumber( a, 0, f ) ) << ( ToBit( CheckNumber( a, 1, f ) ) & 31 ) );
+			case 407 /*BRshift*/: return B( (int)( (uint)ToBit( CheckNumber( a, 0, f ) ) >> ( ToBit( CheckNumber( a, 1, f ) ) & 31 ) ) );
+			case 408 /*BArshift*/: return B( ToBit( CheckNumber( a, 0, f ) ) >> ( ToBit( CheckNumber( a, 1, f ) ) & 31 ) );
+			case 409 /*BRol*/:
+			case 410 /*BRor*/:
 			{
 				uint x = (uint)ToBit( CheckNumber( a, 0, f ) );
 				int n = ToBit( CheckNumber( a, 1, f ) ) & 31;
-				if ( fn == BRor ) n = ( 32 - n ) & 31;
+				if ( fn == 410 /*BRor*/ ) n = ( 32 - n ) & 31;
 				return B( (int)( ( x << n ) | ( x >> ( ( 32 - n ) & 31 ) ) ) );
 			}
-			case BSwap:
+			case 411 /*BSwap*/:
 			{
 				uint x = (uint)ToBit( CheckNumber( a, 0, f ) );
 				return B( (int)( ( x >> 24 ) | ( ( x >> 8 ) & 0xff00 ) | ( ( x << 8 ) & 0xff0000 ) | ( x << 24 ) ) );
@@ -862,14 +862,14 @@ public static class LuaStdlib
 	{
 		switch ( fn )
 		{
-			case DTraceback:
+			case 500 /*DTraceback*/:
 			{
 				var msg = LuaOps.At( a, 0 );
 				if ( msg is not null && msg is not string && msg is not double ) return R( msg );
 				var text = msg is null ? "" : LuaOps.ToStringRaw( msg ) + "\n";
 				return R( text + "stack traceback:\n\t[C]: in function 'traceback'" );
 			}
-			case DGetinfo:
+			case 501 /*DGetinfo*/:
 			{
 				var t = new LuaTable();
 				var target = LuaOps.At( a, 0 ) as LuaFunction;
@@ -881,20 +881,30 @@ public static class LuaStdlib
 				if ( target is not null ) t.RawSet( "func", target );
 				return R( t );
 			}
-			case DGetmetatable: return R( LuaOps.GetMeta( LuaOps.At( a, 0 ) ) );
-			case DSetmetatable:
+			case 503 /*DGetmetatable*/: return R( LuaOps.GetMeta( LuaOps.At( a, 0 ) ) );
+			case 504 /*DSetmetatable*/:
 			{
 				if ( LuaOps.At( a, 0 ) is LuaTable t ) t.Meta = LuaOps.At( a, 1 ) as LuaTable;
 				else if ( LuaOps.At( a, 0 ) is LuaUserdata u ) u.Meta = LuaOps.At( a, 1 ) as LuaTable;
 				return R( LuaOps.At( a, 0 ) );
 			}
-			case DNil: return R( null );
-			case BModule:
+			case 502 /*DNil*/: return R( null );
+			case 700 /*BModule*/:
 			{
 				var name = CheckString( a, 0, f );
 				var root = f.Env.Root;
 				var loaded = ( (LuaTable)( (LuaTable)root.G.RawGetStr( "package" ) ).RawGetStr( "loaded" ) );
-				var m = loaded.RawGetStr( name ) as LuaTable ?? root.G.RawGetStr( name ) as LuaTable;
+				// "a.b" is field b of the global table a, made when it isn't there (luaL_findtable).
+				var home = root.G;
+				var words = name.Split( '.' );
+				for ( int i = 0; i < words.Length - 1; i++ )
+				{
+					var next = home.RawGetStr( words[i] ) as LuaTable;
+					if ( next is null ) { next = new LuaTable(); home.RawSet( words[i], next ); }
+					home = next;
+				}
+				var last = words[words.Length - 1];
+				var m = loaded.RawGetStr( name ) as LuaTable ?? home.RawGetStr( last ) as LuaTable;
 				if ( m is null )
 				{
 					m = new LuaTable();
@@ -903,13 +913,13 @@ public static class LuaStdlib
 					m.RawSet( "_PACKAGE", name.Contains( "." ) ? name.Substring( 0, name.LastIndexOf( '.' ) + 1 ) : "" );
 				}
 				loaded.RawSet( name, m );
-				root.G.RawSet( name, m );
+				home.RawSet( last, m );
 				root.LastModule = m;
 				for ( int i = 1; i < a.Length; i++ )
 					if ( a[i] is LuaFunction opt ) LuaOps.Call( opt, new object[] { m } );
 				return LuaOps.Empty;
 			}
-			case PSeeall:
+			case 701 /*PSeeall*/:
 			{
 				var m = CheckTable( a, 0, f );
 				var meta = m.Meta ?? new LuaTable();

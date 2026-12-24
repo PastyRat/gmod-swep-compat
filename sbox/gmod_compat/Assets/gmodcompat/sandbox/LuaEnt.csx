@@ -20,7 +20,7 @@ public sealed class LuaEnt : Component, Component.ITriggerListener, Component.IP
 	}
 
 	// Scripts can't use ICollisionListener (its Collision type is unavailable), so contacts are found per physics step.
-	protected override void OnFixedUpdate() { if ( GmcEnts.InstOf( this ) is { } i ) GmcPhys.Step( i ); }
+	protected override void OnFixedUpdate() { if ( GmcEnts.InstOf( this ) is { } i ) { GmcPhys.Step( i ); GmcEnts.PhysThink( i ); } }
 	public void OnTriggerEnter( Collider other ) { if ( GmcEnts.InstOf( this ) is { } i ) GmcPhys.Triggered( i, other.GameObject ); }
 	public void OnTriggerExit( Collider other ) { if ( GmcEnts.InstOf( this ) is { } i ) GmcPhys.EndTouch( i, other.GameObject ); }
 
@@ -159,6 +159,27 @@ public static class GmcEnts
 			if ( inst.Ent.Go.Components.Get<ModelRenderer>() is not null ) inst.ModelApplied = true;
 		}
 		GmcPhys.Tick( inst );
+		if ( !inst.Physics ) Think( inst );
+	}
+
+	/// <summary>
+	/// Something physical thinks in the physics step: a guided rocket pushes itself once per Think, so at a low
+	/// frame rate one Think per frame would leave it too weak to turn.
+	/// </summary>
+	public static void PhysThink( GmcEntInst inst )
+	{
+		if ( !Networking.IsHost || !inst.Spawned || !inst.Physics || inst.Removing ) return;
+		var s = GmcApi.State;
+		double now = s.Now, delta = s.Delta;
+		s.Now = Time.Now;
+		s.Delta = Time.Delta;
+		Think( inst );
+		s.Now = now;
+		s.Delta = delta;
+	}
+
+	static void Think( GmcEntInst inst )
+	{
 		if ( !inst.Ent.Alive || GmcApi.State.Now < inst.NextThink ) return;
 		// GMod thinks once per server tick (66 a second), however fast the game draws.
 		if ( GmcApi.State.Now >= inst.LastThink && GmcApi.State.Now - inst.LastThink < 0.0145 ) return;
@@ -224,7 +245,7 @@ public static class GmcEnts
 		var ent = Create( env, cls );
 		if ( ent is null ) return false;
 		ent.Go.WorldPosition = at.Position + Vector3.Up * 8f;
-		ent.Go.WorldRotation = Rotation.FromYaw( at.Rotation.Yaw() );
+		ent.Go.WorldRotation = Rotation.FromYaw( GmcCalls.Euler( at.Rotation ).yaw );
 		Spawn( ent );
 		return true;
 	}

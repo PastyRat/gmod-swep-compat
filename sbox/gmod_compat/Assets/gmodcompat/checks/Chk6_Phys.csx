@@ -183,7 +183,7 @@ public sealed class GmcEffectTester : Component
 {
 	public static readonly GmcEffectRun Run = new();
 
-	/// <summary>Runs a plan on the local player; add ":wall" to an entry for a test wall. Then poll Report().</summary>
+	/// <summary>Runs a plan on the local player; add ":wall" to an entry for a test wall. Button 3 fires while aiming. Then poll Report().</summary>
 	public static string Start( string plan )
 	{
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
@@ -257,15 +257,17 @@ public sealed class GmcEffectTester : Component
 			GetComponent<PlayerInventory>().SwitchWeapon( w );
 			r.T0 = now; r.Phase = 1;
 		}
-		else if ( r.Phase == 1 && now - r.T0 > 1.2 )
+		else if ( r.Phase == 1 && now - r.T0 > ( r.Button == 3 ? 4.5 : 2.5 ) )
 		{
 			for ( int id = 1; id <= st.AmmoNames.Count; id++ ) GmcWeapons.SetReserve( GameObject, id, 30 );   // also for ammo the addon doesn't give
 			r.AmmoAt = AmmoOf( GameObject ); r.BoomsAt = GmcWorld.State.Explosions; r.TracersAt = GmcWorld.State.Tracers; r.Made = "";
+			if ( r.Button == 3 ) st.ForceAttack2 = true;
 			r.T0 = now; r.Phase = 2;
 		}
-		else if ( r.Phase == 2 && now - r.T0 > 0.1 )
+		else if ( r.Phase == 2 && now - r.T0 > ( r.Button == 3 ? 2.0 : 0.1 ) )
 		{
-			if ( r.Button == 1 ) st.ForceAttack1 = true; else st.ForceAttack2 = true;
+			if ( r.Button != 2 ) st.ForceAttack1 = true;
+			if ( r.Button != 1 ) st.ForceAttack2 = true;
 			r.T0 = now; r.Phase = 3;
 		}
 		else if ( r.Phase >= 3 )
@@ -283,5 +285,19 @@ public sealed class GmcEffectTester : Component
 				r.Phase = 0;
 			}
 		}
+	}
+}
+
+/// <summary>Follows projectiles: every scripted entity's place and speed, a line per call.</summary>
+public static class GmcEntWatch
+{
+	public static string Now()
+	{
+		var text = "";
+		foreach ( var i in GmcEnts.State.Insts.Values )
+			if ( i.Spawned && i.Ent.Alive )
+				text += i.ClassName + " pos=" + i.Ent.Go.WorldPosition + " v=" + ( i.Ent.Go.Components.Get<Rigidbody>()?.Velocity ?? Vector3.Zero ) + " ang=" + i.Ent.Go.WorldRotation.Angles() + " | ";
+		foreach ( var n in Game.ActiveScene.GetAllComponents<Sandbox.Npcs.BaseNpc>() ) text += "npc " + n.WorldPosition + " ";
+		return text;
 	}
 }

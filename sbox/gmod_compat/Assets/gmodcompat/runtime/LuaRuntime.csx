@@ -23,6 +23,33 @@ public sealed class LuaCell
 }
 
 /// <summary>
+/// Engine constants as fields. Breen never compiles a method that reads another type's const or enum member (every call
+/// is then 10-50 times slower), but it does compile one that reads a static readonly field.
+/// </summary>
+public static class GmcK
+{
+	public static readonly double Pi = Math.PI;
+	public static readonly float PiF = MathF.PI;
+	public static readonly float MaxFloat = float.MaxValue;
+	public static readonly NetworkMode NoNet = NetworkMode.Never;
+	public static readonly FindMode Everything = FindMode.EverythingInSelfAndDescendants;
+	public static readonly StringComparison NoCase = StringComparison.OrdinalIgnoreCase;
+	public static readonly StringComparison Exact = StringComparison.Ordinal;
+	public static readonly StringSplitOptions NoEmpty = StringSplitOptions.RemoveEmptyEntries;
+	public static readonly System.Globalization.NumberStyles FloatStyle = System.Globalization.NumberStyles.Float;
+	public static readonly GameObjectFlags NotSaved = GameObjectFlags.NotSaved;
+	public static readonly CameraComponent.Axis Vertical = CameraComponent.Axis.Vertical;
+	public static readonly Sandbox.UI.DisplayMode Hidden = Sandbox.UI.DisplayMode.None;
+	public static readonly Sandbox.UI.DisplayMode Shown = Sandbox.UI.DisplayMode.Flex;
+	public static readonly Sandbox.UI.PositionMode Placed = Sandbox.UI.PositionMode.Absolute;
+	public static readonly Sandbox.UI.PointerEvents NoMouse = Sandbox.UI.PointerEvents.None;
+	public static readonly Sandbox.UI.BackgroundRepeat OneImage = Sandbox.UI.BackgroundRepeat.NoRepeat;
+	public static readonly Sandbox.UI.TextAlign Middle = Sandbox.UI.TextAlign.Center;
+	public static readonly Sandbox.UI.TextAlign RightSide = Sandbox.UI.TextAlign.Right;
+	public static readonly Sandbox.UI.TextAlign LeftSide = Sandbox.UI.TextAlign.Left;
+}
+
+/// <summary>
 /// Base of every Lua function: generated ones (one class per function) and builtins.
 ///
 /// Calling convention (no arrays on the common path): Invoke0..Invoke3 take the arguments
@@ -34,6 +61,28 @@ public sealed class LuaCell
 /// A subclass overrides the Invoke matching its parameter count (the others forward to it) or,
 /// for vararg / many-parameter functions, InvokeN; these defaults pack arguments into InvokeN.
 /// </summary>
+/// <summary>
+/// Also refused: a method called on a member of a pattern variable ( x is LuaTable t, then t.Meta.RawGetStr( k ) ).
+/// Take the member into a local first ( var meta = t.Meta ).
+/// Methods of engine structs. Breen refuses to compile a method that calls one straight on a property or another call's
+/// result ( go.WorldTransform.PointToWorld( p ) ), and a big switch then runs 20-50 times slower in all its cases.
+/// Calls on a parameter or a local are fine.
+/// </summary>
+public static class GmcCalls
+{
+	public static Vector3 ToWorld( Transform t, Vector3 p ) => t.PointToWorld( p );
+	public static Vector3 ToLocal( Transform t, Vector3 p ) => t.PointToLocal( p );
+	public static Transform Join( Transform t, Transform child ) => t.ToWorld( child );
+	public static Transform Within( Transform t, Transform world ) => t.ToLocal( world );
+	public static Transform FullSize( Transform t ) => t.WithScale( 1f );
+	public static Angles Euler( Rotation r ) => r.Angles();
+	public static Color Faded( Color c, float alpha ) => c.WithAlpha( alpha );
+	public static Vector3 Closest( BBox b, Vector3 p ) => b.ClosestPoint( p );
+	public static SceneTrace Ray( Vector3 from, Vector3 to ) { var t = Game.ActiveScene.Trace; return t.Ray( from, to ); }
+	public static SceneTrace Box( BBox box, Vector3 from, Vector3 to ) { var t = Game.ActiveScene.Trace; return t.Box( box, from, to ); }
+	public static SceneTraceResult WorldHit( Vector3 from, Vector3 to ) { var t = Ray( from, to ); t = t.WithTag( "world" ); return t.Run(); }
+}
+
 public class LuaFunction
 {
 	public virtual string Name => "?";
@@ -75,6 +124,16 @@ public static class LuaRegistry
 	public static LuaChunk Get( string source ) => Chunks.TryGetValue( source, out var c ) ? c : null;
 }
 
+/// <summary>
+/// The methods (null: none) found so far for one kind of entity. Several tables are searched for each, and most of what
+/// weapon code looks up on self is there or nowhere. Good until one of those tables (LuaTable.Watched) changes.
+/// </summary>
+public sealed class LuaMethodCache
+{
+	public readonly Dictionary<string, object> Found = new();
+	public long Edits = -1;
+}
+
 /// <summary>An engine object seen from Lua (entities, vectors...). Phase 4 fills these in.</summary>
 public class LuaUserdata
 {
@@ -82,6 +141,20 @@ public class LuaUserdata
 	public object Value;
 	public long Id = LuaOps.NextId();
 	public virtual string TypeName => "userdata";
+	/// <summary>True: Field and SetField answer for the metatable's __index and __newindex, without the slow call through it.</summary>
+	public bool Direct;
+	/// <summary>The table Field and SetField look in first, so the runtime can read it itself (null: always ask them).</summary>
+	public LuaTable Own;
+	/// <summary>Client code sees another object behind this one (a weapon's client-side instance): while it runs, Field and SetField are asked.</summary>
+	public bool Split;
+	/// <summary>Both states write fields on this one (a player), and each must keep its own: what client code writes goes to ClientOwn.</summary>
+	public bool Apart;
+	/// <summary>Those fields, once there are any. Client code that finds nothing here still sees the server's.</summary>
+	public LuaTable ClientOwn;
+	/// <summary>What Field answers for keys that aren't in Own, already looked up (null: always ask Field).</summary>
+	public LuaMethodCache Lib;
+	public virtual object Field( object key ) => null;
+	public virtual void SetField( object key, object value ) { }
 }
 
 /// <summary>
@@ -125,6 +198,8 @@ public sealed class LuaShared
 	public object[] Multi;
 	public long NextId = 1;
 	public int Depth;
+	/// <summary>Counts the changes to tables marked Watched (see LuaMethodCache).</summary>
+	public long MethodEdits;
 	public LuaTable StringMeta;
 	/// <summary>The string library table the string metatable's __index points at (fast path).</summary>
 	public LuaTable StringLib;
@@ -240,9 +315,20 @@ public sealed class LuaTable
 	public int OrderCount;
 	int _deadSlots;
 	public LuaTable Meta;
+	/// <summary>Answers for keys the table lacks, in place of the metatable's __index and __newindex (self.dt).</summary>
+	public LuaUserdata Source;
 	/// <summary>Never drop dead slots (slots of this table are cached elsewhere).</summary>
 	public bool Pinned;
+	/// <summary>Methods found in this table are remembered elsewhere: every change is counted.</summary>
+	public bool Watched;
 	public long Id = LuaOps.NextId();
+
+	/// <summary>
+	/// Set on what weapons.Get returns: the registered tables of the class and its bases, nearest first. Until something
+	/// needs the merged copy (a nested table, a listing, a removal) the fields are read straight from them, and what is
+	/// written is kept here. A merge copies hundreds of functions, up to 150 ms, and most callers read a flag or two.
+	/// </summary>
+	public LuaTable[] Chain;
 
 	public static readonly object[] NoValues = new object[0];
 
@@ -326,6 +412,7 @@ public sealed class LuaTable
 			key = NormalizeKey( key );
 		}
 		else if ( key is null ) return null;
+		if ( Chain is not null ) return Through( key );
 		if ( Hash is null ) return null;
 		return Hash.TryGetValue( key, out var slot ) ? slot.Value : null;
 	}
@@ -334,6 +421,7 @@ public sealed class LuaTable
 	{
 		int i = ArrayKey( d );
 		if ( i > 0 && i <= Count ) return Arr[i - 1];
+		if ( Chain is not null ) return Through( LuaOps.Num( d ) );
 		if ( Hash is null ) return null;
 		return Hash.TryGetValue( d == 0 ? LuaOps.Zero : LuaOps.Num( d ), out var slot ) ? slot.Value : null;
 	}
@@ -347,6 +435,7 @@ public sealed class LuaTable
 
 	public object RawGetStr( string key )
 	{
+		if ( Chain is not null ) return Through( key );
 		if ( Hash is null ) return null;
 		return Hash.TryGetValue( key, out var slot ) ? slot.Value : null;
 	}
@@ -354,13 +443,45 @@ public sealed class LuaTable
 	public object RawGetInt( int i )
 	{
 		if ( i > 0 && i <= Count ) return Arr[i - 1];
+		if ( Chain is not null ) return Through( LuaOps.Num( i ) );
 		if ( Hash is null ) return null;
 		return Hash.TryGetValue( LuaOps.Num( i ), out var slot ) ? slot.Value : null;
+	}
+
+	object Through( object key )
+	{
+		// Positional entries are in the classes' array parts; rare enough to make the copy for.
+		if ( key is double ) { Merge(); return RawGet( key ); }
+		if ( Hash is not null && Hash.TryGetValue( key, out var slot ) && slot.Value is not null ) return slot.Value;
+		bool nested = key is string s && s == "BaseClass";
+		for ( int i = 0; !nested && i < Chain.Length; i++ )
+		{
+			if ( Chain[i].Hash is null || !Chain[i].Hash.TryGetValue( key, out var found ) || found.Value is null ) continue;
+			if ( found.Value is not LuaTable ) return found.Value;
+			nested = true;
+		}
+		if ( !nested ) return key is string k && k == "Base" ? "weapon_base" : null;
+		Merge();
+		return RawGet( key );
+	}
+
+	/// <summary>Makes the copy that Chain put off; what was written since goes on top.</summary>
+	public void Merge()
+	{
+		var full = GmcClasses.Build( Chain, 0 );
+		var mine = new LuaTable { Arr = Arr, Count = Count, Hash = Hash, Order = Order, OrderCount = OrderCount };
+		Chain = null;
+		Arr = full.Arr; Count = full.Count; Hash = full.Hash; Order = full.Order; OrderCount = full.OrderCount; _deadSlots = 0;
+		int pos = -1;
+		while ( ( pos = mine.NextPosition( pos ) ) >= 0 ) TakeFrom( mine, pos );
+		// Whoever remembers one of the old slots (translated code does) must not find a value in it.
+		for ( int i = 0; i < mine.OrderCount; i++ ) mine.Order[i].Value = null;
 	}
 
 	/// <summary>The slot for a string key, created (empty) if missing. For caches: pin the table.</summary>
 	public LuaSlot SlotFor( string key )
 	{
+		if ( Chain is not null ) Merge();
 		if ( Hash is null ) InitHash( 4 );
 		if ( Hash.TryGetValue( key, out var slot ) ) return slot;
 		slot = NewSlot( key );
@@ -464,6 +585,8 @@ public sealed class LuaTable
 
 	void SetHash( object key, object value )
 	{
+		if ( value is null && Chain is not null ) Merge();
+		if ( Watched ) LuaOps.S.MethodEdits++;
 		if ( Hash is null )
 		{
 			if ( value is null ) return;
@@ -480,9 +603,23 @@ public sealed class LuaTable
 		NewSlot( key ).Value = value;
 	}
 
+	/// <summary>this[key at pos of from] = from's value there (not nil), without handing the value to a method: see GmcClasses.</summary>
+	public void TakeFrom( LuaTable from, int pos )
+	{
+		if ( pos < from.Count ) { RawSet( LuaOps.Num( pos + 1 ), from.Arr[pos] ); return; }
+		var src = from.Order[pos - from.Count];
+		if ( Watched ) LuaOps.S.MethodEdits++;
+		if ( src.Key is double ) { RawSet( src.Key, src.Value ); return; }
+		if ( Hash is null ) InitHash( 4 );
+		if ( !Hash.TryGetValue( src.Key, out var slot ) ) slot = NewSlot( src.Key );
+		else if ( slot.Value is null ) _deadSlots--;
+		slot.Value = src.Value;
+	}
+
 	public void RemoveHash( object key )
 	{
 		if ( Hash is null ) return;
+		if ( Watched ) LuaOps.S.MethodEdits++;
 		if ( Hash.TryGetValue( key, out var slot ) && slot.Value is not null )
 		{
 			slot.Value = null;
@@ -514,6 +651,7 @@ public sealed class LuaTable
 	/// <summary>The # operator: a border (t[n] ~= nil and t[n+1] == nil).</summary>
 	public int Length()
 	{
+		if ( Chain is not null ) Merge();
 		if ( Count > 0 && Arr[Count - 1] is null )
 		{
 			// Binary search for a border inside the array part.
@@ -538,6 +676,7 @@ public sealed class LuaTable
 	/// </summary>
 	public int NextPosition( int pos )
 	{
+		if ( Chain is not null ) Merge();
 		int p = pos + 1;
 		for ( ; p < Count; p++ )
 			if ( Arr[p] is not null ) return p;
@@ -553,6 +692,7 @@ public sealed class LuaTable
 	/// <summary>next(t, key): position of the entry after key, or -1 at the end.</summary>
 	public int NextAfter( object key )
 	{
+		if ( Chain is not null ) Merge();
 		int pos = -1;
 		if ( key is not null )
 		{
@@ -730,8 +870,33 @@ public static class LuaOps
 	{
 		if ( obj is LuaTable t )
 		{
-			if ( t.Hash is not null && t.Hash.TryGetValue( key, out var slot ) && slot.Value is not null ) return slot.Value;
-			if ( t.Meta is null ) return null;
+			Dictionary<object, LuaSlot> hash = t.Hash;
+			if ( hash is not null && hash.TryGetValue( key, out var slot ) && slot.Value is not null ) return slot.Value;
+			if ( t.Meta is null ) return t.Chain is null ? null : t.RawGetStr( key );
+			var source = t.Source;
+			if ( source is not null ) return source.Field( key );
+			// Classes made of tables (and our convars): the same again one table up.
+			if ( t.Chain is null )
+			{
+				var meta = t.Meta;
+				var up = meta.RawGetStr( "__index" );
+				if ( up is LuaTable parent && parent.Meta is null ) return parent.RawGetStr( key );
+			}
+		}
+		else if ( obj is LuaUserdata u && u.Direct )
+		{
+			var own = u.Own;
+			if ( own is null || ( u.Split || u.ClientOwn is not null ) && GmcWeapons.State.Client ) return u.Field( key );
+			Dictionary<object, LuaSlot> fields = own.Hash;
+			if ( fields is not null && fields.TryGetValue( key, out var field ) && field.Value is not null ) return field.Value;
+			var lib = u.Lib;
+			// (Not while its class is still a Chain: then the fields aren't all in Hash.)
+			if ( lib is not null && own.Chain is null && lib.Edits == S.MethodEdits )
+			{
+				Dictionary<string, object> found = lib.Found;
+				if ( found.TryGetValue( key, out var method ) ) return method;
+			}
+			return u.Field( key );
 		}
 		else if ( obj is string && S.StringLib is not null && S.StringMeta?.RawGetStr( "__index" ) == S.StringLib )
 		{
@@ -745,9 +910,12 @@ public static class LuaOps
 	/// <summary>t.k = v for a constant string key.</summary>
 	public static void SetIndexStr( object obj, string key, object value )
 	{
-		if ( obj is LuaTable t && value is not null && t.Hash is not null && t.Hash.TryGetValue( key, out var slot ) && slot.Value is not null )
+		LuaTable into = obj is LuaTable t ? t : obj is LuaUserdata u && !( ( u.Split || u.Apart ) && GmcWeapons.State.Client ) ? u.Own : null;
+		Dictionary<object, LuaSlot> hash = into is null || value is null ? null : into.Hash;
+		if ( hash is not null && hash.TryGetValue( key, out var slot ) && slot.Value is not null )
 		{
 			// Overwriting an existing field: never reaches __newindex.
+			if ( into.Watched ) S.MethodEdits++;
 			slot.Value = value;
 			return;
 		}
@@ -809,12 +977,16 @@ public static class LuaOps
 			if ( obj is LuaTable t )
 			{
 				var v = t.RawGet( key );
-				if ( v is not null || t.Meta is null ) return v;
-				handler = t.Meta.RawGetStr( "__index" );
+				var meta = t.Meta;
+				if ( v is not null || meta is null ) return v;
+				var source = t.Source;
+				if ( source is not null ) return source.Field( key );
+				handler = meta.RawGetStr( "__index" );
 				if ( handler is null ) return null;
 			}
 			else
 			{
+				if ( obj is LuaUserdata u && u.Direct ) return u.Field( key );
 				handler = MetaField( obj, "__index" );
 				if ( handler is null )
 					throw new LuaError( "attempt to index a " + TypeName( obj ) + " value" + KeyHint( key ) );
@@ -833,12 +1005,15 @@ public static class LuaOps
 			object handler;
 			if ( obj is LuaTable t )
 			{
-				if ( t.Meta is null || t.RawGet( key ) is not null )
+				var meta = t.Meta;
+				if ( meta is null || t.RawGet( key ) is not null )
 				{
 					t.RawSet( key, value );
 					return;
 				}
-				handler = t.Meta.RawGetStr( "__newindex" );
+				var source = t.Source;
+				if ( source is not null ) { source.SetField( key, value ); return; }
+				handler = meta.RawGetStr( "__newindex" );
 				if ( handler is null )
 				{
 					t.RawSet( key, value );
@@ -847,6 +1022,7 @@ public static class LuaOps
 			}
 			else
 			{
+				if ( obj is LuaUserdata u && u.Direct ) { u.SetField( key, value ); return; }
 				handler = MetaField( obj, "__newindex" );
 				if ( handler is null )
 					throw new LuaError( "attempt to index a " + TypeName( obj ) + " value" + KeyHint( key ) );
@@ -964,7 +1140,7 @@ public static class LuaOps
 
 	static object Arith( string ev, object a, object b, int op )
 	{
-		if ( ToNumberObj( a ) is double x && ToNumberObj( b ) is double y ) return Num( ArithOp( op, x, y ) );
+		if ( a is not LuaUserdata && b is not LuaUserdata && ToNumberObj( a ) is double x && ToNumberObj( b ) is double y ) return Num( ArithOp( op, x, y ) );
 		var h = MetaField( a, ev ) ?? MetaField( b, ev );
 		if ( h is not null ) return Call2( h, a, b );
 		var bad = ToNumberObj( a ) is null ? a : b;
@@ -1014,6 +1190,7 @@ public static class LuaOps
 
 	public static object Concat( object a, object b )
 	{
+		if ( a is string s && b is string t ) return s + t;
 		if ( ( a is string || a is double ) && ( b is string || b is double ) )
 			return ToStringRaw( a ) + ToStringRaw( b );
 		var h = MetaField( a, "__concat" ) ?? MetaField( b, "__concat" );
@@ -1087,11 +1264,13 @@ public static class LuaOps
 		if ( v is double d ) return NumberToString( d );
 		if ( v is null ) return "nil";
 		if ( v is bool b ) return b ? "true" : "false";
-		if ( v is LuaTable t ) return "table: 0x" + t.Id.ToString( "x8" );
-		if ( v is LuaFunction f ) return ( f is LuaBuiltin ? "function: builtin: 0x" : "function: 0x" ) + f.Id.ToString( "x8" );
-		if ( v is LuaUserdata u ) return u.TypeName + ": 0x" + u.Id.ToString( "x8" );
+		if ( v is LuaTable t ) return "table: 0x" + Hex( t.Id );
+		if ( v is LuaFunction f ) return ( f is LuaBuiltin ? "function: builtin: 0x" : "function: 0x" ) + Hex( f.Id );
+		if ( v is LuaUserdata u ) return u.TypeName + ": 0x" + Hex( u.Id );
 		return v.ToString();
 	}
+
+	static string Hex( long id ) => id.ToString( "x8" );
 
 	/// <summary>tostring(), honouring __tostring.</summary>
 	public static string ToStr( object v )
@@ -1160,7 +1339,8 @@ public static class LuaOps
 				if ( le.PositionLevel == 0 && le.Value is string msg )
 					le.Value = position + msg;
 			}
-			le.Frames.Add( where.Source + ":" + line + ": in function '" + where.Name + "'" );
+			var frames = le.Frames;
+			frames.Add( where.Source + ":" + line + ": in function '" + where.Name + "'" );
 			return le;
 		}
 		// An engine exception, or an error raised by the runtime itself (no position yet).
@@ -1237,3 +1417,89 @@ public sealed class LuaForIn
 	}
 }
 
+/// <summary>The table work of GmcTableCopyFn and GmcWeaponGetFn, as GMod's Lua does it.</summary>
+public static class GmcClasses
+{
+	/// <summary>The merged table of a class: a copy of its registered table (chain[at]) plus what its bases have on top.</summary>
+	public static LuaTable Build( LuaTable[] chain, int at )
+	{
+		if ( at > 40 ) throw new LuaError( "stack overflow (weapon base classes)" );
+		var stored = chain[at];
+		var made = new LuaTable( 0, stored.OrderCount + 8 );
+		int pos = -1;
+		while ( ( pos = stored.NextPosition( pos ) ) >= 0 ) CopyField( stored, pos, made );
+		if ( !LuaOps.Truthy( made.RawGetStr( "Base" ) ) ) made.RawSet( "Base", "weapon_base" );
+		if ( at + 1 < chain.Length ) Inherit( made, Build( chain, at + 1 ), 0 );
+		return made;
+	}
+
+	// Values move from slot to slot (TakeFrom), never as an argument: a hot method such as RawSet takes about 300 us for
+	// an argument whose class it hasn't met lately, and it remembers about 256 classes. Every Lua function is a class of
+	// its own, so copying a weapon base with 255 functions took 80 ms, every time.
+	// The loop bodies are methods of their own: a method called a few times with a long loop is never compiled.
+	public static void CopyField( LuaTable from, int pos, LuaTable to )
+	{
+		if ( SubTable( from, pos ) is { } sub ) to.RawSet( from.KeyAt( pos ), Copy( sub, null, 0 ) );
+		else to.TakeFrom( from, pos );
+	}
+
+	static LuaTable SubTable( LuaTable t, int pos )
+	{
+		if ( pos < t.Count ) return t.Arr[pos] as LuaTable;
+		return t.Order[pos - t.Count].Value as LuaTable;
+	}
+
+	static void InheritField( LuaTable t, LuaTable from, int pos, int depth )
+	{
+		var k = from.KeyAt( pos );
+		if ( t.Meta is null && k is string )
+		{
+			if ( t.Hash is null || !t.Hash.TryGetValue( k, out var slot ) || slot.Value is null ) { t.TakeFrom( from, pos ); return; }
+			if ( slot.Value is LuaTable mine && SubTable( from, pos ) is { } theirs && !( k is string name && name == "BaseClass" ) ) Inherit( mine, theirs, depth + 1 );
+			return;
+		}
+		var have = t.RawGet( k );
+		if ( have is null && t.Meta is not null ) have = LuaOps.Index( t, k );
+		if ( have is null )
+		{
+			if ( t.Meta is null ) t.RawSet( k, from.ValueAt( pos ) ); else LuaOps.SetIndex( t, k, from.ValueAt( pos ) );
+		}
+		else if ( have is LuaTable a && from.ValueAt( pos ) is LuaTable b && !( k is string s && s == "BaseClass" ) ) Inherit( a, b, depth + 1 );
+	}
+
+	public static LuaTable Copy( LuaTable t, Dictionary<object, LuaTable> seen, int depth )
+	{
+		if ( depth > 80 ) throw new LuaError( "stack overflow (table.Copy)" );
+		if ( t.Chain is not null ) t.Merge();
+		var copy = new LuaTable( t.Count, t.Hash is null ? 0 : t.OrderCount );
+		copy.Meta = t.Meta;
+		bool raw = t.Meta is null || t.Meta.RawGetStr( "__newindex" ) is null;
+		int pos = -1;
+		while ( ( pos = t.NextPosition( pos ) ) >= 0 )
+		{
+			if ( raw && SubTable( t, pos ) is null ) { copy.TakeFrom( t, pos ); continue; }
+			var k = t.KeyAt( pos );
+			var v = t.ValueAt( pos );
+			if ( v is LuaTable sub )
+			{
+				seen ??= new Dictionary<object, LuaTable>();
+				seen[t] = copy;
+				if ( seen.TryGetValue( sub, out var have ) ) v = have;
+				else v = Copy( sub, seen, depth + 1 );
+			}
+			if ( raw ) copy.RawSet( k, v ); else LuaOps.SetIndex( copy, k, v );
+		}
+		return copy;
+	}
+
+	/// <summary>The module's local TableInherit: copies what t lacks from its base.</summary>
+	public static void Inherit( LuaTable t, LuaTable from, int depth )
+	{
+		if ( depth > 80 ) throw new LuaError( "stack overflow (TableInherit)" );
+		if ( t.Chain is not null ) t.Merge();
+		if ( from.Chain is not null ) from.Merge();
+		int pos = -1;
+		while ( ( pos = from.NextPosition( pos ) ) >= 0 ) InheritField( t, from, pos, depth );
+		if ( t.Meta is null ) t.RawSet( "BaseClass", from ); else LuaOps.SetIndex( t, "BaseClass", from );
+	}
+}

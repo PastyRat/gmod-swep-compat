@@ -120,4 +120,3 @@ public static class GmcLoaderCheck
 			"\nfirst_error=" + ( b.Errors.Count > 0 ? b.Errors[0] : "" );
 	}
 }
-

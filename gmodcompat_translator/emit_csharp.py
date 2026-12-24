@@ -376,6 +376,10 @@ class FunctionEmitter:
             if e.op in COMPARE:
                 if is_num(e.left) and is_num(e.right):
                     return f"( {self.num_expr(e.left)} {NUM_COMPARE[e.op]} {self.num_expr(e.right)} )"
+                if e.op in ("==", "~=") and (type(e.left) is A.Nil or type(e.right) is A.Nil):
+                    # Only nil equals nil (no metamethod is asked for it).
+                    other = self.expr(e.left if type(e.right) is A.Nil else e.right)
+                    return f"( ( {other} ) {'is' if e.op == '==' else 'is not'} null )"
                 return f"LuaOps.{COMPARE[e.op]}( {self.expr(e.left)}, {self.expr(e.right)} )"
             if e.op == "and":
                 return f"( {self.cond(e.left)} && {self.cond(e.right)} )"
@@ -741,7 +745,8 @@ class FunctionEmitter:
         if multi_tail:
             need = count - len(fixed)
             if need == 1:
-                result.append(f"LuaOps.First( {self.multi(exprs[-1])} )")
+                # A call returns its first value (null for none), and `...` reads its own: no array needed.
+                result.append(self.expr(exprs[-1]))
             else:
                 arr = f"r{len(self.lines)}"
                 self.out(f"var {arr} = {self.multi(exprs[-1])};")

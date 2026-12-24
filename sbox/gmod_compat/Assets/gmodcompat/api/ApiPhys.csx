@@ -41,6 +41,7 @@ public static class GmcPhys
 		foreach ( var n in new[] { "ResetSequenceInfo", "SetMoveCollide", "UseTriggerBounds", "SetRenderFX", "SetCollisionBounds", "SetCollisionBoundsWS", "SetBloodColor", "SetElasticity",
 			"SetSaveValue", "FrameAdvance", "SetRenderBounds", "SetRenderBoundsWS", "TakePhysicsDamage", "AddFlags", "RemoveFlags", "SetLocalAngularVelocity", "SetPhysicsAttacker",
 			"CollisionRulesChanged", "Extinguish", "Ignite", "RemoveCallOnRemove", "CallOnRemove", "EnableMatrix", "SetSubMaterial", "SetPoseParameter", "ClearPoseParameters", "SetBoneMatrix",
+			"StartEngineTask", "ClearSchedule", "GetEnemy", "StartLoopingSound", "StopLoopingSound",
 			"SetupBones", "InvalidateBoneCache", "DrawModel", "CreateShadow", "DestroyShadow" } )
 			F( ent, env, n, 899 );
 
@@ -49,6 +50,10 @@ public static class GmcPhys
 			"ManipulateBoneScale", "ManipulateBonePosition", "ManipulateBoneAngles", "GetManipulateBoneScale", "GetManipulateBonePosition", "GetManipulateBoneAngles",
 			"GetBodyGroups", "GetCycle", "GetPoseParameter", "GetNumPoseParameters", "GetBodygroup", "GetNumBodyGroups", "GetPlaybackRate", "GetSequence" };
 		for ( int i = 0; i < bn.Length; i++ ) F( ent, env, bn[i], 960 + i );
+
+		string[] xn = { "GetCollisionBounds", "GetRotatedAABB", "GetModelRadius", "IsLineOfSightClear", "GetChildren", "IsScripted" };
+		F( ent, env, "DontDeleteOnRemove", 899 );
+		for ( int i = 0; i < xn.Length; i++ ) F( ent, env, xn[i], 990 + i );
 
 		// ---- physics object
 		string[] pn = { "IsValid", "Wake", "Sleep", "EnableMotion", "EnableGravity", "SetMass", "GetMass", "SetVelocity", "SetVelocityInstantaneous", "AddVelocity", "GetVelocity",
@@ -81,7 +86,7 @@ public static class GmcPhys
 	static Rigidbody Body( LuaEntity e )
 	{
 		if ( e is null || !e.Alive ) return null;
-		return e.Go.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndDescendants );
+		return e.Go.Components.Get<Rigidbody>( GmcK.Everything );
 	}
 
 	static LuaEntity ObjEnt( object[] a ) => ( LuaOps.At( a, 0 ) as LuaTable )?.RawGetStr( "\u0001ent" ) as LuaEntity;
@@ -111,7 +116,7 @@ public static class GmcPhys
 		return 0.0;
 	}
 
-	static object DtGet( LuaEntity e, string key )
+	public static object DtGet( LuaEntity e, string key )
 	{
 		var v = ( e.Shared ?? e ).Fields.RawGetStr( key );
 		if ( v is null ) return DtDefault( key );
@@ -119,7 +124,7 @@ public static class GmcPhys
 		return v;
 	}
 
-	static void DtSet( LuaEntity e, string key, object v )
+	public static void DtSet( LuaEntity e, string key, object v )
 	{
 		if ( e.Shared is not null ) return;      // the server's to change
 		if ( key.StartsWith( "_dtInt" ) && v is double d ) v = Math.Truncate( d );
@@ -263,6 +268,8 @@ public static class GmcPhys
 		var from = inst.LastPos;
 		bool set = inst.VelSet;
 		var now = rb.Velocity;
+		float limit = (float)GmcModels.State.MaxSpeed;
+		if ( now.Length > limit ) { now = now.Normal * limit; rb.Velocity = now; }
 		inst.LastVel = now;
 		inst.LastPos = rb.WorldPosition;
 		inst.VelSet = false;
@@ -303,7 +310,7 @@ public static class GmcPhys
 	{
 		var dir = vel.Length > 1f ? vel.Normal : Vector3.Down;
 		float reach = vel.Length * Time.Delta * 2f + BoundsOf( inst.Ent ).Size.Length + 8f;
-		var tr = Game.ActiveScene.Trace.Ray( from - dir * 2f, from + dir * reach ).IgnoreGameObjectHierarchy( inst.Ent.Go );
+		var tr = GmcCalls.Ray( from - dir * 2f, from + dir * reach ).IgnoreGameObjectHierarchy( inst.Ent.Go );
 		if ( inst.Thrower is not null && inst.Thrower.Alive ) tr = tr.IgnoreGameObjectHierarchy( inst.Thrower.Go );
 		return tr.Run();
 	}
@@ -402,6 +409,7 @@ public static class GmcPhys
 				var name = LuaOps.ToStringRaw( LuaOps.At( a, ( slotted ? 3 : 2 ) + ( id == 805 ? 1 : 0 ) ) );
 				if ( name is null ) return LuaOps.Empty;
 				var key = id == 805 ? "_dtFloat:" + name : "_dt" + kind + ( slotted ? Slot( LuaOps.At( a, 2 ) ) : ":" + name );
+				e.DtSlots[name] = key;
 				e.Fields.RawSet( "Get" + name, new GmcNative( f.Env, 802, key ) );
 				e.Fields.RawSet( "Set" + name, new GmcNative( f.Env, 803, key ) );
 				return LuaOps.Empty;
@@ -441,8 +449,8 @@ public static class GmcPhys
 		var inst = e.Scripted;
 		switch ( n )
 		{
-			case 0: return R( V( BoundsOf( e ).ClosestPoint( V3( GmcMath.Vec( a, 1 ) ) ) ) );
-			case 1: return R( V( e.IsPlayerEnt ? new Vector3( 0, 0, 36 ) : e.Go.WorldTransform.PointToLocal( BoundsOf( e ).Center ) ) );
+			case 0: return R( V( GmcCalls.Closest( BoundsOf( e ), V3( GmcMath.Vec( a, 1 ) ) ) ) );
+			case 1: return R( V( e.IsPlayerEnt ? new Vector3( 0, 0, 36 ) : GmcCalls.ToLocal( e.Go.WorldTransform, BoundsOf( e ).Center ) ) );
 			case 2: return R( V( e.IsPlayerEnt ? new Vector3( -16, -16, 0 ) : e.Go.GetLocalBounds().Mins ) );
 			case 3: return R( V( e.IsPlayerEnt ? new Vector3( 16, 16, 72 ) : e.Go.GetLocalBounds().Maxs ) );
 			case 4: return R( V( e.IsPlayerEnt ? e.Go.WorldPosition + Vector3.Up * 40f : BoundsOf( e ).Center ) );
@@ -530,7 +538,7 @@ public static class GmcPhys
 		var m = ModelOf( e );
 		if ( m is null || name is null ) return 1.0;
 		for ( int i = 0; i < m.AttachmentCount; i++ )
-			if ( string.Equals( m.GetAttachmentName( i ), name, StringComparison.OrdinalIgnoreCase ) ) return i + 1.0;
+			if ( string.Equals( m.GetAttachmentName( i ), name, GmcK.NoCase ) ) return i + 1.0;
 		return 1.0;
 	}
 
@@ -545,7 +553,7 @@ public static class GmcPhys
 			if ( e.Go.Components.Get<SkinnedModelRenderer>() is { } sk && sk.GetAttachment( m.GetAttachmentName( index - 1 ) ) is { } moving ) tx = moving;
 			else if ( m.GetAttachment( index - 1 ) is { } local ) tx = tx.ToWorld( local );
 		}
-		var an = tx.Rotation.Angles();
+		var an = GmcCalls.Euler( tx.Rotation );
 		var t = new LuaTable();
 		t.RawSet( "Pos", V( tx.Position ) );
 		t.RawSet( "Ang", new LuaAng( an.pitch, an.yaw, an.roll ) );
@@ -558,7 +566,7 @@ public static class GmcPhys
 	{
 		if ( m is null || name is null ) return -1;
 		for ( int i = 0; i < m.BoneCount; i++ )
-			if ( string.Equals( m.GetBoneName( i ), name, StringComparison.OrdinalIgnoreCase ) ) return i;
+			if ( string.Equals( m.GetBoneName( i ), name, GmcK.NoCase ) ) return i;
 		return -1;
 	}
 
@@ -570,9 +578,45 @@ public static class GmcPhys
 	}
 
 	/// <summary>Bone and pose functions (ids 960+n, in the order Install names them).</summary>
+	/// <summary>GetCollisionBounds, GetRotatedAABB, GetModelRadius (from the entity's own OBBMins and OBBMaxs), IsLineOfSightClear, GetChildren, IsScripted.</summary>
+	static object[] SizeFn( LuaEntity e, int n, object[] a )
+	{
+		if ( n == 35 ) return R( LuaOps.Bool( e.Alive && e.Scripted is not null ) );
+		if ( n == 34 )
+		{
+			var kids = new LuaTable();
+			if ( !e.Alive ) return R( kids );
+			double count = 0;
+			foreach ( var child in e.Go.Children ) if ( GmcWorld.EntOf( child ) is { } kid && kid != e ) kids.RawSet( ++count, kid );
+			return R( kids );
+		}
+		if ( n == 33 )
+		{
+			var to = LuaOps.At( a, 1 );
+			if ( !e.Alive ) return R( LuaOps.False );
+			Vector3 end = to is LuaVec tv ? V3( tv ) : to is LuaEntity te && te.Alive ? te.Go.WorldPosition : e.Go.WorldPosition;
+			var from = LuaOps.Call1( LuaOps.Index( e, "EyePos" ), e ) is LuaVec eye ? V3( eye ) : e.Go.WorldPosition;
+			return R( LuaOps.Bool( !e.Go.Scene.Trace.Ray( from, end ).WithTag( "world" ).Run().Hit ) );
+		}
+		var lo = LuaOps.At( a, 1 ) as LuaVec ?? LuaOps.Call1( LuaOps.Index( e, "OBBMins" ), e ) as LuaVec ?? new LuaVec( 0, 0, 0 );
+		var hi = LuaOps.At( a, 2 ) as LuaVec ?? LuaOps.Call1( LuaOps.Index( e, "OBBMaxs" ), e ) as LuaVec ?? new LuaVec( 0, 0, 0 );
+		if ( n == 30 ) return new object[] { lo, hi };
+		Vector3 min = V3( lo ), max = V3( hi );
+		if ( n == 32 ) return R( (double)( max - min ).Length / 2 );
+		var rot = e.Alive ? e.Go.WorldRotation : Rotation.Identity;
+		var low = new Vector3( float.MaxValue ); var high = new Vector3( float.MinValue );
+		for ( int i = 0; i < 8; i++ )
+		{
+			var p = rot * new Vector3( ( i & 1 ) == 0 ? min.x : max.x, ( i & 2 ) == 0 ? min.y : max.y, ( i & 4 ) == 0 ? min.z : max.z );
+			low = Vector3.Min( low, p ); high = Vector3.Max( high, p );
+		}
+		return new object[] { V( low ), V( high ) };
+	}
+
 	public static object[] BoneFn( GmcNative f, int n, object[] a )
 	{
 		var e = E( a );
+		if ( n >= 30 ) return SizeFn( e, n, a );
 		if ( n >= 7 && n <= 12 )
 		{
 			// Kept and given back, but bones on screen don't move yet: listed as unsupported when set.
@@ -587,6 +631,11 @@ public static class GmcPhys
 			var api = GmcApi.State.For( f.Env );
 			if ( api.Warned.Add( "Entity:" + f.FnName ) ) api.Unsupported.Add( "Entity:" + f.FnName );
 			var v = LuaOps.At( a, 2 );
+			if ( !( v is LuaVec zv && zv.X == 0 && zv.Y == 0 && zv.Z == 0 || v is LuaAng za && za.P == 0 && za.Y == 0 && za.R == 0 ) )
+			{
+				e.BonesMoved = true;
+				if ( a[0] is LuaEntity asked ) asked.BonesMoved = true;
+			}
 			e.Fields.RawSet( key, v is LuaVec vv ? vv.Copy() : v is LuaAng va ? va.Copy() : null );
 			return LuaOps.Empty;
 		}
@@ -600,7 +649,7 @@ public static class GmcPhys
 			return R( n == 1 ? 0.0 : n == 2 ? "__INVALIDBONE__" : n == 3 ? -1.0 : n == 5 ? new LuaTable() : null );
 		}
 		if ( !e.Alive ) throw new LuaError( "Tried to use a NULL entity!" );
-		var m = ModelOf( e ) ?? e.Go.Components.Get<ModelRenderer>( FindMode.EverythingInSelfAndDescendants )?.Model;
+		var m = ModelOf( e ) ?? e.Go.Components.Get<ModelRenderer>( GmcK.Everything )?.Model;
 		int bone = (int)GmcMath.Num( a, 1, 0 );
 		bool ok = m is not null && bone >= 0 && bone < m.BoneCount;
 		switch ( n )
@@ -614,11 +663,11 @@ public static class GmcPhys
 				var tx = e.Go.WorldTransform;
 				if ( ok )
 				{
-					var sk = e.Go.Components.Get<SkinnedModelRenderer>( FindMode.EverythingInSelfAndDescendants );
+					var sk = e.Go.Components.Get<SkinnedModelRenderer>( GmcK.Everything );
 					if ( sk is not null && sk.TryGetBoneTransform( m.GetBoneName( bone ), out Transform now ) ) tx = now;
 					else tx = tx.ToWorld( m.GetBoneTransform( bone ) );
 				}
-				var an = tx.Rotation.Angles();
+				var an = GmcCalls.Euler( tx.Rotation );
 				return new object[] { V( tx.Position ), new LuaAng( an.pitch, an.yaw, an.roll ) };
 			}
 			case 5:
@@ -679,7 +728,7 @@ public static class GmcPhys
 			case 14: e.Go.WorldPosition = V3( GmcMath.Vec( a, 1 ) ); return LuaOps.Empty;
 			case 15: return R( V( rb.WorldPosition ) );
 			case 16: { var an = GmcMath.Ang( a, 1 ); e.Go.WorldRotation = Rotation.From( (float)an.P, (float)an.Y, (float)an.R ); return LuaOps.Empty; }
-			case 17: { var an = rb.WorldRotation.Angles(); return R( new LuaAng( an.pitch, an.yaw, an.roll ) ); }
+			case 17: { var an = GmcCalls.Euler( rb.WorldRotation ); return R( new LuaAng( an.pitch, an.yaw, an.roll ) ); }
 			// Angle velocity is in degrees per second around the object's own axes.
 			case 18: rb.AngularVelocity += rb.WorldRotation * V3( GmcMath.Vec( a, 1 ) ) * 0.0174533f; return LuaOps.Empty;
 			case 19: case 20: rb.AngularVelocity = rb.WorldRotation * V3( GmcMath.Vec( a, 1 ) ) * 0.0174533f; return LuaOps.Empty;
@@ -688,8 +737,8 @@ public static class GmcPhys
 			case 24: return R( LuaOps.Bool( rb.Gravity ) );
 			case 25: return R( LuaOps.Bool( rb.Sleeping ) );
 			case 27: return R( V( rb.MassCenter ) );
-			case 28: return R( V( e.Go.WorldTransform.PointToWorld( V3( GmcMath.Vec( a, 1 ) ) ) ) );
-			case 29: return R( V( e.Go.WorldTransform.PointToLocal( V3( GmcMath.Vec( a, 1 ) ) ) ) );
+			case 28: return R( V( GmcCalls.ToWorld( e.Go.WorldTransform, V3( GmcMath.Vec( a, 1 ) ) ) ) );
+			case 29: return R( V( GmcCalls.ToLocal( e.Go.WorldTransform, V3( GmcMath.Vec( a, 1 ) ) ) ) );
 			case 30: rb.ApplyTorque( V3( GmcMath.Vec( a, 1 ) ) ); return LuaOps.Empty;
 		}
 		return LuaOps.Empty;

@@ -5,9 +5,11 @@ three minutes; every weapon (130 or so) takes about 40. It changes nothing in th
 
     python tests/weapon_check.py                      one weapon of each type
     python tests/weapon_check.py --per-type 3         three of each
-    python tests/weapon_check.py --only fire,sight    some of the checks: fire, sight, anim, damage
+    python tests/weapon_check.py --only fire,sight    some of the checks: fire, sight, anim, damage, reload
     python tests/weapon_check.py m9k_acr m9k_m3       these weapons instead (damage is not checked: their type isn't known)
-    python tests/weapon_check.py --all                every weapon (not damage)
+    python tests/weapon_check.py ar=m9k_acr           the same with its type, so damage is checked too
+    python tests/weapon_check.py --section M9K        only from spawn menu sections with this in their name
+    python tests/weapon_check.py --all                every weapon (not damage or reload)
     python tests/weapon_check.py --restart            in a new play session (needed after a script change)
 
 Needs the editor open on sbox/gmod_compat. Exit code 1 if something looks wrong.
@@ -25,7 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from test_loader import cli, script  # noqa: E402
 
-CHECKS = ("sight", "damage", "fire", "anim")
+CHECKS = ("sight", "damage", "fire", "anim", "reload")
 # Seconds to wait and distance to the NPC for each type; the button is held for 0.2 s.
 DAMAGE = {"melee": (1, 50), "grenade": (5, 250), "rocket": (2.5, 500), "shotgun": (0.6, 150)}
 
@@ -74,7 +76,7 @@ def fresh(classes):
 
 
 def problems_fire(report, types):
-    return [line for line in report.split("\n")[1:] if re.search(r"errs=[1-9]| calls=0 ", line)]
+    return [line for line in report.split("\n")[1:] if re.search(r"errs=[1-9]| calls=0 .*clips=\[\]", line)]      # some bases attack from Think
 
 
 def problems_sight(report, types):
@@ -107,6 +109,35 @@ def problems_damage(report, types):
     return bad
 
 
+def problems_reload(report, types):
+    return [line for line in report.split("\n") if "NOTHING" in line]
+
+
+def press_reload(cls):
+    """Presses the reload key with two rounds missing and waits for the magazine to fill."""
+    call("GmcSwepCheck.Equip", cls)
+    time.sleep(2.5)
+    spent = str(script("GmcReloadCheck.Spend()")).split()
+    if not re.fullmatch(r"\d+", spent[0]):
+        return f"{cls}: no magazine"
+    call("GmcSightTester.Hold", "Reload")
+    time.sleep(0.3)
+    call("GmcSightTester.Hold", "")
+    began = time.time()
+    while time.time() - began < 10:
+        now = script("GmcReloadCheck.Now()").strip()
+        if re.fullmatch(r"\d+", now) and int(now) > int(spent[0]):
+            return f"{cls}: {spent[0]} -> {now} of {spent[1]} after {time.time() - began:.1f} s"
+        time.sleep(0.3)
+    return f"{cls}: NOTHING loaded, still {now} of {spent[1]}"
+
+
+def graph_errors():
+    """The animation graph's complaints in the editor console (a clip or parameter it doesn't have)."""
+    text = cli("read_console", {"minimumLevel": "Warn", "limit": 500})
+    return [line for line in str(text).split("\n") if "animgraph2" in line.lower()]
+
+
 def run(check, classes, types):
     names = ",".join(classes)
     limit = 60 + 20 * len(classes) if classes != [""] else 3600
@@ -119,10 +150,13 @@ def run(check, classes, types):
     if check == "anim":
         begin("GmcVmTester.Start", names)
         return wait("GmcVmTester.Report()", lambda r: r.startswith("done"), limit)
+    if check == "reload":
+        return "\n".join(press_reload(c) for c in classes)
     plan = []
     for c in classes:
         seconds, distance = DAMAGE.get(types[c], (0.6, 200))
-        plan.append(f"{c}:1:0.2:{seconds}:{distance}")
+        aim = types[c] in ("rocket", "sniper")      # some launchers only fire while aiming, and snipers miss from the hip
+        plan.append(f"{c}:{3 if aim else 1}:{0.8 if types[c] == 'rocket' else 0.2}:{seconds}:{distance}")
     begin("GmcEffectTester.Start", " ".join(plan))
     return wait("GmcEffectTester.Report()", lambda r: r.startswith("done"), limit)
 
@@ -132,6 +166,7 @@ def main(argv=None):
     ap.add_argument("classes", nargs="*")
     ap.add_argument("--per-type", type=int, default=1)
     ap.add_argument("--only", default=",".join(CHECKS))
+    ap.add_argument("--section", default="")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--restart", action="store_true")
     args = ap.parse_args(argv)
@@ -145,20 +180,23 @@ def main(argv=None):
         print(script("GmcSwepCheck.GiveAll()"))
         classes = [""]                                       # the testers' "every held weapon"
     elif args.classes:
-        classes = args.classes
+        types = {c: t for t, _, c in (a.rpartition("=") for a in args.classes) if t}
+        classes = [a.rpartition("=")[2] for a in args.classes]
     else:
-        picked = script(f"GmcSample.Give( {args.per_type} )")
+        picked = script(f'GmcSample.GiveFrom( {args.per_type}, \\"{args.section}\\" )')
         if "=" not in picked:
             sys.exit("no weapons to test: " + picked[:300])
         types = {c: t for t, c in (p.split("=") for p in picked.split(","))}
         classes = list(types)
         print("  ".join(f"{t}: {c}" for c, t in types.items()))
-    if not types:
+    if not types or len(types) < len(classes):
         checks = [c for c in checks if c != "damage"]
     if args.all:
+        checks = [c for c in checks if c != "reload"]
         time.sleep(4)
 
     failed = 0
+    before = set(graph_errors())
     for check in checks:
         t0 = time.time()
         if not args.all:
@@ -173,6 +211,10 @@ def main(argv=None):
             print("    " + line[:300])
         if os.environ.get("SHOW_ALL"):
             print(report)
+    graph = [line for line in graph_errors() if line not in before]
+    failed += len(graph)
+    for line in graph:
+        print("FAIL console: " + line[:300])
     print(f"{failed} problem(s), {time.time() - began:.0f} s")
     return 1 if failed else 0
 

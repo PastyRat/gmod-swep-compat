@@ -23,8 +23,65 @@ public sealed class LuaEntity : LuaUserdata
 	public Sandbox.Npcs.BaseNpc Npc;
 	public LuaEntity VmOwner;     // set when this is ply:GetViewModel( VmIndex ): Go then follows the active weapon
 	public int VmIndex;
+	public GmcCs Cs;              // set on a ClientsideModel: a model Lua places itself, without an engine object of its own here
+	public readonly Dictionary<string, string> DtSlots = new();   // NetworkVar name -> its slot, for self.dt
 
-	public LuaEntity( GameObject go ) { Go = go; Meta = GmcWorld.EntMeta; }
+	// The components asked for most, kept while they are valid (GmcFast).
+	public Player PlayerComp;
+	public PlayerInventory Inventory;
+	public Rigidbody Body;
+	public LuaSwep InHand;        // a view model: the weapon it last stood for, and that weapon's state
+	public GmcSwepInst InHandInst;
+	public bool BonesMoved;       // ManipulateBonePosition or -Angles was used with something other than zero
+	public object Notes;          // what a C# version of an addon's functions remembers with this weapon (GmcArc9)
+
+	public LuaEntity( GameObject go ) { Go = go; Meta = GmcWorld.EntMeta; Direct = true; Own = Fields; }
+
+	/// <summary>
+	/// What client code finds behind a weapon entity it got from the engine (a net message, GetActiveWeapon) is the
+	/// client's own instance of it.
+	/// </summary>
+	LuaEntity Seen() => Swep is not null && Shared is null && Swep.Client is not null && GmcWeapons.State.Client ? Swep.Client : this;
+
+	public override object Field( object key )
+	{
+		var mine = ClientOwn;
+		if ( mine is not null && GmcWeapons.State.Client && mine.RawGet( key ) is { } set )
+			return set != Gone ? set : key is string gone ? Method( gone ) : null;
+		var e = Swep is null ? this : Seen();
+		if ( key is not string name ) return e.Fields.RawGet( key );
+		return e.Fields.RawGetStr( name ) ?? e.Method( name );
+	}
+
+	/// <summary>GmcWorld.MethodOf, remembered for all entities of this kind.</summary>
+	object Method( string name )
+	{
+		var lib = Lib;
+		if ( lib is null ) { lib = GmcWorld.State.Libs[( IsPlayerEnt ? 1 : 0 ) + ( Swep is null ? 0 : Shared is null ? 2 : 4 )]; Lib = lib; }
+		Dictionary<string, object> found = lib.Found;
+		if ( lib.Edits != LuaOps.S.MethodEdits ) { found.Clear(); lib.Edits = LuaOps.S.MethodEdits; }
+		else if ( found.TryGetValue( name, out var have ) ) return have;
+		var m = GmcWorld.MethodOf( this, name );
+		found[name] = m;
+		return m;
+	}
+
+	/// <summary>A field client code has set to nil: it must not see the server's instead.</summary>
+	static readonly object Gone = new LuaCell( null );
+
+	public override void SetField( object key, object value )
+	{
+		if ( Apart && GmcWeapons.State.Client )
+		{
+			// ply.NextReload = CurTime() + 1 in shared code runs once in each state: with one field for both, the first
+			// run would keep the second from doing anything.
+			if ( value is null && ClientOwn is null && Fields.RawGet( key ) is null ) return;
+			ClientOwn ??= new LuaTable();
+			ClientOwn.RawSet( key, value ?? Gone );
+			return;
+		}
+		( Swep is null ? this : Seen() ).Fields.RawSet( key, value );
+	}
 
 	public override string TypeName => Go is null ? "Entity" : ( IsPlayerEnt ? "Player" : "Entity" );
 
@@ -32,6 +89,7 @@ public sealed class LuaEntity : LuaUserdata
 	{
 		get
 		{
+			if ( Cs is not null ) return !Removed;
 			if ( VmOwner is not null ) Go = GmcWeapons.VmObject( this );
 			return !Removed && Go is not null && Go.IsValid();
 		}
@@ -59,6 +117,7 @@ public sealed class GmcWorldState
 	public LuaEntity Null;
 	public readonly Dictionary<string, LuaTable> ClientMetas = new();   // what the client state adds to the metatables
 	public LuaEnv ClientMetasOf;
+	public readonly LuaMethodCache[] Libs = { new(), new(), new(), new(), new(), new() };   // by kind of entity (LuaEntity.Method)
 	public LuaEntity World;       // the map: not valid, index 0, class worldspawn, and not equal to NULL
 	public int Explosions, Tracers;   // util.Effect calls shown, for tests
 	public int NextIndex = 1;
@@ -68,7 +127,7 @@ public sealed class GmcWorldState
 public static class GmcWorld
 {
 	public static readonly LuaTable EntMeta = new LuaTable();
-	public static readonly LuaTable EntMethods = new LuaTable();
+	public static readonly LuaTable EntMethods = new LuaTable { Watched = true };
 	public static readonly GmcWorldState State = new GmcWorldState();
 
 	// ids (200+)
@@ -114,7 +173,7 @@ public static class GmcWorld
 		if ( target.Swep is not null ) return;      // a carried weapon: the search below would reach its owner
 		if ( GmcPhys.DamageScripted( target, amount, attacker, inflictor, type ) ) return;
 		var dmg = target.Go.Components.GetInAncestorsOrSelf<Component.IDamageable>()
-			?? target.Go.Root.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants );
+			?? target.Go.Root.Components.Get<Component.IDamageable>( GmcK.Everything );
 		if ( dmg is null ) return;
 		var info = new DamageInfo( (float)amount, attacker is not null && attacker.Alive ? attacker.Go : null, inflictor is not null && inflictor.Alive ? inflictor.Go : null );
 		info.Position = target.Go.WorldPosition;
@@ -176,7 +235,7 @@ public static class GmcWorld
 		var ents = Lib( env, "ents" );
 		F( ents, env, "Create", EntsCreate ); F( ents, env, "FindByClass", EntsFindByClass ); F( ents, env, "FindInSphere", EntsFindInSphere );
 		F( ents, env, "FindInCone", EntsFindInCone ); F( ents, env, "FindInBox", EntsFindInBox );
-		F( ents, env, "GetAll", EntsGetAll ); F( ents, env, "Iterator", EntsIterator ); F( ents, env, "FindByName", EntsFindByName ); F( ents, env, "GetByIndex", EntsGetByIndex );
+		F( ents, env, "GetAll", EntsGetAll ); F( ents, env, "GetCount", EntsGetAll ); F( ents, env, "Iterator", EntsIterator ); F( ents, env, "FindByName", EntsFindByName ); F( ents, env, "GetByIndex", EntsGetByIndex );
 		var player = Lib( env, "player" );
 		F( player, env, "GetAll", PlayerGetAll ); F( player, env, "GetHumans", PlayerGetAll ); F( player, env, "Iterator", PlayerIterator ); F( player, env, "GetByID", PlayerGetByID ); F( player, env, "GetCount", PlayerGetCount );
 
@@ -206,7 +265,7 @@ public static class GmcWorld
 		e = new LuaEntity( go );
 		e.Index = State.NextIndex++;
 		var p = go.Components.Get<Player>();
-		if ( p is not null ) { e.IsPlayerEnt = true; e.ClassName = "player"; }
+		if ( p is not null ) { e.IsPlayerEnt = true; e.Apart = true; e.Lib = null; e.ClassName = "player"; }
 		else if ( go.Components.Get<Sandbox.Npcs.BaseNpc>() is { } npc ) { e.Npc = npc; e.ClassName = "npc_citizen"; }
 		State.Cache[go] = e;
 		return e;
@@ -255,6 +314,16 @@ public static class GmcWorld
 
 	public static object[] Dispatch( GmcNative f, int id, object[] a )
 	{
+		// Entity methods addons keep in locals ( local getPos = FindMetaTable( "Entity" ).GetPos ) skip the entity's own
+		// versions: a clientside model and a view model are sent to theirs here.
+		if ( ( id < 300 || id >= 600 && id < 900 || id >= 960 && id < 1000 || id == 1210 || id == 1212 ) && a.Length > 0 && a[0] is LuaEntity self )
+		{
+			if ( self.Cs is not null && GmcModels.Entity( f, self, a ) is { } done ) return done;
+			var fields = self.Fields;
+			if ( self.VmOwner is not null && fields.RawGetStr( f.FnName ) is GmcNative own && own.Id != id ) return Dispatch( own, own.Id, a );
+		}
+		if ( id >= 1207 ) return GmcModels.Dispatch( f, id, a );
+		if ( id >= 1200 ) return GmcRender.Dispatch( f, id, a );
 		if ( id >= 1100 ) return GmcEngine.Dispatch( f, id, a );
 		if ( id >= 1000 ) return GmcDraw.Dispatch( f, id, a );
 		if ( id < 300 ) return EntFn( f, id, a );
@@ -264,6 +333,15 @@ public static class GmcWorld
 		if ( id >= 900 ) return GmcUtil.Dispatch( f, id, a );
 		if ( id >= 800 ) return GmcPhys.Dispatch( f, id, a );
 		return GmcWeapons.Dispatch( f, id, a );
+	}
+
+	/// <summary>A method of an entity: the client's own for a client instance, then the weapon's or player's, then any entity's.</summary>
+	public static object MethodOf( LuaEntity e, string name )
+	{
+		if ( e.Shared is not null && ClientMethod( e, name ) is { } own ) return own;
+		if ( e.Swep is not null && GmcWeapons.Methods.RawGetStr( name ) is { } wm ) return wm;
+		if ( e.IsPlayerEnt && GmcWeapons.PlayerMethods.RawGetStr( name ) is { } pm ) return pm;
+		return EntMethods.RawGetStr( name ) ?? ClientMethod( e, name );
 	}
 
 	/// <summary>
@@ -279,7 +357,8 @@ public static class GmcWorld
 		var key = name == "Player" || name == "Weapon" ? name : "Entity";
 		if ( State.ClientMetas.TryGetValue( key, out var o ) && State.ClientMetasOf == env.Root ) return o;
 		if ( State.ClientMetasOf != env.Root ) { State.ClientMetas.Clear(); State.ClientMetasOf = env.Root; }
-		o = new LuaTable();
+		LuaOps.S.MethodEdits++;
+		o = new LuaTable { Watched = true };
 		var meta = new LuaTable();
 		meta.RawSet( "__index", real );
 		o.Meta = meta;
@@ -295,7 +374,7 @@ public static class GmcWorld
 		return State.ClientMetas.TryGetValue( "Entity", out var t ) ? t.RawGetStr( name ) : null;
 	}
 
-	public static bool IsNpc( LuaEntity e ) => e.Alive && e.Go.Root.Components.Get<Sandbox.Npcs.BaseNpc>( FindMode.EverythingInSelfAndDescendants ) is not null;
+	public static bool IsNpc( LuaEntity e ) => e.Alive && e.Go.Root.Components.Get<Sandbox.Npcs.BaseNpc>( GmcK.Everything ) is not null;
 
 	/// <summary>
 	/// The Lua entity an engine object belongs to. Traces, touches and ents.Find* all use this, so they agree:
@@ -319,7 +398,7 @@ public static class GmcWorld
 	static Component.IDamageable HealthOf( LuaEntity e )
 	{
 		if ( e.Scripted is not null || e.Swep is not null || e.IsPlayerEnt ) return null;
-		foreach ( var d in e.Go.Components.GetAll<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) )
+		foreach ( var d in e.Go.Components.GetAll<Component.IDamageable>( GmcK.Everything ) )
 			if ( d.MaxHealth > 0f ) return d;
 		return null;
 	}
@@ -327,108 +406,86 @@ public static class GmcWorld
 	static object[] HealthFn( int id, object[] a )
 	{
 		var e = Ent( a, 0 );
-		bool set = id == EntSetHealth || id == EntSetMaxHealth || id == EntSetArmor || id == EntSetMaxArmor;
+		bool set = id == 252 /*EntSetHealth*/ || id == 254 /*EntSetMaxHealth*/ || id == 256 /*EntSetArmor*/ || id == 258 /*EntSetMaxArmor*/;
 		if ( !e.Alive ) return set ? LuaOps.Empty : R( 0.0 );
 		double v = set ? Math.Truncate( GmcMath.Num( a, 1 ) ) : 0;
 		var pl = e.IsPlayerEnt ? e.Go.Components.Get<Player>() : null;
 		if ( pl is not null )
 		{
-			if ( id == EntHealth ) return R( Math.Ceiling( (double)pl.Health ) );      // whole numbers, as in GMod
-			if ( id == EntGetMaxHealth ) return R( (double)pl.MaxHealth );
-			if ( id == EntArmor ) return R( (double)pl.Armour );
-			if ( id == EntGetMaxArmor ) return R( (double)pl.MaxArmour );
-			if ( id == EntSetHealth ) pl.Health = (float)v;
-			else if ( id == EntSetMaxHealth ) pl.MaxHealth = (float)v;
-			else if ( id == EntSetArmor ) pl.Armour = (float)v;
+			if ( id == 222 /*EntHealth*/ ) return R( Math.Ceiling( (double)pl.Health ) );      // whole numbers, as in GMod
+			if ( id == 253 /*EntGetMaxHealth*/ ) return R( (double)pl.MaxHealth );
+			if ( id == 255 /*EntArmor*/ ) return R( (double)pl.Armour );
+			if ( id == 257 /*EntGetMaxArmor*/ ) return R( (double)pl.MaxArmour );
+			if ( id == 252 /*EntSetHealth*/ ) pl.Health = (float)v;
+			else if ( id == 254 /*EntSetMaxHealth*/ ) pl.MaxHealth = (float)v;
+			else if ( id == 256 /*EntSetArmor*/ ) pl.Armour = (float)v;
 			else pl.MaxArmour = (float)v;
 			return LuaOps.Empty;
 		}
-		if ( id >= EntArmor ) return set ? LuaOps.Empty : R( 0.0 );
+		if ( id >= 255 /*EntArmor*/ ) return set ? LuaOps.Empty : R( 0.0 );
 		var dmg = HealthOf( e );
 		if ( dmg is not null )
 		{
-			if ( id == EntHealth ) return R( Math.Ceiling( (double)dmg.Health ) );
+			if ( id == 222 /*EntHealth*/ ) return R( Math.Ceiling( (double)dmg.Health ) );
 			// An engine NPC below 1 health dies on the spot; GMod's waits for the next hit.
-			if ( id == EntSetHealth ) { dmg.Health = (float)( e.Npc is not null ? Math.Max( 1, v ) : v ); return LuaOps.Empty; }
+			if ( id == 252 /*EntSetHealth*/ ) { dmg.Health = (float)( e.Npc is not null ? Math.Max( 1, v ) : v ); return LuaOps.Empty; }
 			// The engine's maximum is only settable on NPCs.
-			if ( id == EntSetMaxHealth ) { e.MaxHealthValue = v; if ( e.Npc is not null && e.Npc.IsValid() ) e.Npc.MaxHealth = (float)Math.Max( 1, v ); return LuaOps.Empty; }
+			if ( id == 254 /*EntSetMaxHealth*/ ) { e.MaxHealthValue = v; if ( e.Npc is not null && e.Npc.IsValid() ) e.Npc.MaxHealth = (float)Math.Max( 1, v ); return LuaOps.Empty; }
 			return R( e.MaxHealthValue > 0 ? e.MaxHealthValue : (double)dmg.MaxHealth );
 		}
-		if ( id == EntHealth ) return R( e.HealthValue );
-		if ( id == EntGetMaxHealth ) return R( e.MaxHealthValue );
-		if ( id == EntSetHealth ) e.HealthValue = v; else e.MaxHealthValue = v;
+		if ( id == 222 /*EntHealth*/ ) return R( e.HealthValue );
+		if ( id == 253 /*EntGetMaxHealth*/ ) return R( e.MaxHealthValue );
+		if ( id == 252 /*EntSetHealth*/ ) e.HealthValue = v; else e.MaxHealthValue = v;
 		return LuaOps.Empty;
 	}
 
-	static object[] EntFn( GmcNative f, int id, object[] a )
+	public static object[] EntFn( GmcNative f, int id, object[] a )
 	{
-		if ( GmcWeapons.State.Client && ( id == EntSetPos || id == EntSetAngles || id == EntRemove || id == EntSpawn || id == EntTakeDamage || id == EntTakeDamageInfo
-			|| id == EntSetHealth || id == EntSetMaxHealth || id == EntSetArmor || id == EntSetMaxArmor ) ) return LuaOps.Empty;
-		if ( id == EntHealth || ( id >= EntSetHealth && id <= EntSetMaxArmor ) ) return HealthFn( id, a );
+		if ( GmcWeapons.State.Client && ( id == 208 /*EntSetPos*/ || id == 210 /*EntSetAngles*/ || id == 216 /*EntRemove*/ || id == 224 /*EntSpawn*/ || id == 251 /*EntTakeDamage*/ || id == 250 /*EntTakeDamageInfo*/
+			|| id == 252 /*EntSetHealth*/ || id == 254 /*EntSetMaxHealth*/ || id == 256 /*EntSetArmor*/ || id == 258 /*EntSetMaxArmor*/ ) ) return LuaOps.Empty;
+		if ( id == 222 /*EntHealth*/ || ( id >= 252 /*EntSetHealth*/ && id <= 258 /*EntSetMaxArmor*/ ) ) return HealthFn( id, a );
 		switch ( id )
 		{
-			case EntIndexFn:
-			{
-				var e = (LuaEntity)a[0];
-				var k = LuaOps.At( a, 1 );
-				if ( k is string ks )
-				{
-					var field = e.Fields.RawGetStr( ks );
-					if ( field is not null ) return R( field );
-					if ( e.Shared is not null && ClientMethod( e, ks ) is { } own ) return R( own );
-					if ( e.Swep is not null )
-					{
-						var wm = GmcWeapons.Methods.RawGetStr( ks );
-						if ( wm is not null ) return R( wm );
-					}
-					if ( e.IsPlayerEnt )
-					{
-						var pm = GmcWeapons.PlayerMethods.RawGetStr( ks );
-						if ( pm is not null ) return R( pm );
-					}
-					return R( EntMethods.RawGetStr( ks ) ?? ClientMethod( e, ks ) );
-				}
-				return R( e.Fields.RawGet( k ) );
-			}
-			case EntNewIndex: ( (LuaEntity)a[0] ).Fields.RawSet( LuaOps.At( a, 1 ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
-			case EntEq: return R( LuaOps.Bool( a[0] == a[1] || ( a[0] is LuaEntity x && a[1] is LuaEntity y && x != State.World && y != State.World && x.VmOwner is null && y.VmOwner is null && x.Go == y.Go ) ) );
-			case EntToString:
+			case 200 /*EntIndexFn*/: return R( ( (LuaEntity)a[0] ).Field( LuaOps.At( a, 1 ) ) );
+			case 201 /*EntNewIndex*/: ( (LuaEntity)a[0] ).SetField( LuaOps.At( a, 1 ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
+			case 202 /*EntEq*/: return R( LuaOps.Bool( a[0] == a[1] || ( a[0] is LuaEntity x && a[1] is LuaEntity y && x != State.World && y != State.World && x.VmOwner is null && y.VmOwner is null && x.Cs is null && y.Cs is null && x.Go == y.Go ) ) );
+			case 203 /*EntToString*/:
 			{
 				var e = (LuaEntity)a[0];
 				if ( e == State.World ) return R( "Entity [0][worldspawn]" );
 				return R( e.Alive ? "Entity [" + e.Index + "][" + ClassOf( e ) + "]" : "[NULL Entity]" );
 			}
-			case EntIsValid: return R( LuaOps.Bool( Ent( a, 0 ).Alive ) );
-			case EntAlive: { var e = Ent( a, 0 ); return R( LuaOps.Bool( e.Alive ) ); }
-			case EntEntIndex: { var e = Ent( a, 0 ); return R( e == State.World ? 0.0 : e.Alive ? (double)e.Index : -1.0 ); }
-			case EntGetClass: return R( Ent( a, 0 ) == State.World ? "worldspawn" : Ent( a, 0 ).VmOwner is not null ? "viewmodel" : ClassOf( Live( a ) ) );
-			case EntSetClass: Live( a ).ClassName = LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ); return LuaOps.Empty;
-			case EntGetPos: return R( Ent( a, 0 ) == State.World ? new LuaVec( 0, 0, 0 ) : ToVec( Live( a ).Go.WorldPosition ) );
-			case EntSetPos: Live( a ).Go.WorldPosition = ToV3( GmcMath.Vec( a, 1 ) ); return LuaOps.Empty;
-			case EntGetAngles: return R( ToAng( Live( a ).Go.WorldRotation ) );
-			case EntSetAngles: Live( a ).Go.WorldRotation = ToRot( GmcMath.Ang( a, 1 ) ); return LuaOps.Empty;
-			case EntGetForward: { var v = Live( a ).Go.WorldRotation.Forward; return R( ToVec( v ) ); }
-			case EntGetRight: { var v = Live( a ).Go.WorldRotation.Right; return R( ToVec( v ) ); }
-			case EntGetUp: { var v = Live( a ).Go.WorldRotation.Up; return R( ToVec( v ) ); }
-			case EntWorldSpaceCenter: return R( ToVec( Live( a ).Go.GetBounds().Center ) );
-			case EntGetModel: return R( Live( a ).Fields.RawGetStr( "_model" ) ?? "" );
-			case EntSetModel: { var me = Live( a ); me.Fields.RawSet( "_model", LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ); if ( me.Scripted is not null && me.Scripted.Spawned ) GmcEnts.ApplyModel( me ); return LuaOps.Empty; }
-			case EntRemove:
+			case 204 /*EntIsValid*/: return R( LuaOps.Bool( Ent( a, 0 ).Alive ) );
+			case 243 /*EntAlive*/: { var e = Ent( a, 0 ); return R( LuaOps.Bool( e.Alive ) ); }
+			case 205 /*EntEntIndex*/: { var e = Ent( a, 0 ); return R( e == State.World ? 0.0 : e.Alive ? (double)e.Index : -1.0 ); }
+			case 206 /*EntGetClass*/: return R( Ent( a, 0 ) == State.World ? "worldspawn" : Ent( a, 0 ).VmOwner is not null ? "viewmodel" : ClassOf( Live( a ) ) );
+			case 239 /*EntSetClass*/: Live( a ).ClassName = LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ); return LuaOps.Empty;
+			case 207 /*EntGetPos*/: return R( Ent( a, 0 ) == State.World ? new LuaVec( 0, 0, 0 ) : ToVec( Live( a ).Go.WorldPosition ) );
+			case 208 /*EntSetPos*/: Live( a ).Go.WorldPosition = ToV3( GmcMath.Vec( a, 1 ) ); return LuaOps.Empty;
+			case 209 /*EntGetAngles*/: return R( ToAng( Live( a ).Go.WorldRotation ) );
+			case 210 /*EntSetAngles*/: Live( a ).Go.WorldRotation = ToRot( GmcMath.Ang( a, 1 ) ); return LuaOps.Empty;
+			case 211 /*EntGetForward*/: { var v = Live( a ).Go.WorldRotation.Forward; return R( ToVec( v ) ); }
+			case 212 /*EntGetRight*/: { var v = Live( a ).Go.WorldRotation.Right; return R( ToVec( v ) ); }
+			case 213 /*EntGetUp*/: { var v = Live( a ).Go.WorldRotation.Up; return R( ToVec( v ) ); }
+			case 235 /*EntWorldSpaceCenter*/: return R( ToVec( Live( a ).Go.GetBounds().Center ) );
+			case 214 /*EntGetModel*/: return R( Live( a ).Fields.RawGetStr( "_model" ) ?? "" );
+			case 215 /*EntSetModel*/: { var me = Live( a ); me.Fields.RawSet( "_model", LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ); if ( me.Scripted is not null && me.Scripted.Spawned ) GmcEnts.ApplyModel( me ); return LuaOps.Empty; }
+			case 216 /*EntRemove*/:
 			{
 				var e = Ent( a, 0 );
 				if ( e.Scripted is not null ) e.Scripted.Removing = true;
 				if ( e.Alive && !e.IsPlayerEnt ) e.Go.Destroy();      // deferred by the engine: the entity stays usable for the rest of this frame, as in GMod
 				return LuaOps.Empty;
 			}
-			case EntGetOwner: return R( Ent( a, 0 ).Fields.RawGetStr( "_owner" ) ?? State.Null );
-			case EntSetOwner: Live( a ).Fields.RawSet( "_owner", LuaOps.At( a, 1 ) ); return LuaOps.Empty;
-			case EntIsPlayer: return R( LuaOps.Bool( Ent( a, 0 ).IsPlayerEnt && Ent( a, 0 ).Alive ) );
-			case EntIsNPC:
+			case 217 /*EntGetOwner*/: return R( Ent( a, 0 ).Fields.RawGetStr( "_owner" ) ?? State.Null );
+			case 218 /*EntSetOwner*/: Live( a ).Fields.RawSet( "_owner", LuaOps.At( a, 1 ) ); return LuaOps.Empty;
+			case 219 /*EntIsPlayer*/: return R( LuaOps.Bool( Ent( a, 0 ).IsPlayerEnt && Ent( a, 0 ).Alive ) );
+			case 220 /*EntIsNPC*/:
 			{
 				var e = Ent( a, 0 );
 				return R( LuaOps.Bool( IsNpc( e ) ) );
 			}
-			case EntTakeDamageInfo:
+			case 250 /*EntTakeDamageInfo*/:
 			{
 				// ent:TakeDamageInfo( dmginfo ): dmginfo is our PropObject (fields under "\u0001Name").
 				var di = LuaOps.At( a, 1 ) as LuaTable;
@@ -438,43 +495,43 @@ public static class GmcWorld
 					di.RawGetStr( "\u0001DamageType" ) is double dt ? dt : 0 );
 				return LuaOps.Empty;
 			}
-			case EntTakeDamage:
+			case 251 /*EntTakeDamage*/:
 				ApplyDamage( Ent( a, 0 ), LuaOps.At( a, 1 ) is double td ? td : 0, LuaOps.At( a, 2 ) as LuaEntity, LuaOps.At( a, 3 ) as LuaEntity, 0 );
 				return LuaOps.Empty;
-			case EntIsWeapon: case EntIsVehicle: case EntFalse: return R( LuaOps.False );
-			case EntGetTable: return R( Own( a ).Fields );
-			case EntGetVar: return R( Own( a ).Fields.RawGet( LuaOps.At( a, 1 ) ) ?? LuaOps.At( a, 2 ) );
-			case EntSetVar: Own( a ).Fields.RawSet( LuaOps.At( a, 1 ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
-			case EntSpawn: GmcEnts.Spawn( Ent( a, 0 ) ); return LuaOps.Empty;
-			case EntNoop: return LuaOps.Empty;
-			case EntNextThink: { var ne = Live( a ); if ( ne.Scripted is not null ) ne.Scripted.NextThink = GmcMath.Num( a, 1 ); return LuaOps.Empty; }
-			case EntGetVelocity:
+			case 221 /*EntIsWeapon*/: case 245 /*EntIsVehicle*/: case 230 /*EntFalse*/: return R( LuaOps.False );
+			case 223 /*EntGetTable*/: return R( Own( a ).Fields );
+			case 259 /*EntGetVar*/: return R( Own( a ).Fields.RawGet( LuaOps.At( a, 1 ) ) ?? LuaOps.At( a, 2 ) );
+			case 260 /*EntSetVar*/: Own( a ).Fields.RawSet( LuaOps.At( a, 1 ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
+			case 224 /*EntSpawn*/: GmcEnts.Spawn( Ent( a, 0 ) ); return LuaOps.Empty;
+			case 248 /*EntNoop*/: return LuaOps.Empty;
+			case 249 /*EntNextThink*/: { var ne = Live( a ); if ( ne.Scripted is not null ) ne.Scripted.NextThink = GmcMath.Num( a, 1 ); return LuaOps.Empty; }
+			case 225 /*EntGetVelocity*/:
 			{
 				var rb = Live( a ).Go.Components.Get<Rigidbody>();
 				return R( rb is not null ? ToVec( rb.Velocity ) : new LuaVec( 0, 0, 0 ) );
 			}
-			case EntEyePos: { var e = Live( a ); return R( ToVec( e.Go.WorldPosition + Vector3.Up * 64 ) ); }
-			case EntEyeAngles: case EntGetAimVector: return R( id == EntEyeAngles ? ToAng( Live( a ).Go.WorldRotation ) : ToVec( Live( a ).Go.WorldRotation.Forward ) );
-			case EntName: return R( Ent( a, 0 ).Go?.Name ?? "" );
-			case EntNick: return R( Ent( a, 0 ).Go?.Name ?? "" );
-			case EntUserID: return R( (double)Ent( a, 0 ).Index );
-			case EntSteamID: return R( "STEAM_0:0:0" );
-			case EntGetActiveWeapon: return R( State.Null );
-			case EntIsOnGround: return R( LuaOps.Bool( Ent( a, 0 ).Go?.Components.Get<PlayerController>() is not { } gpc || gpc.IsOnGround ) );
-			case EntSetNW: if ( Ent( a, 0 ).Shared is not null ) return LuaOps.Empty; Own( a ).Fields.RawSet( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
-			case EntGetNW: return R( Net( a ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) ?? NetDefault( f.FnName ) );
-			case EntGetNWString: return R( Net( a ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) ?? "" );
-			case EntLocalToWorld:
+			case 226 /*EntEyePos*/: { var e = Live( a ); return R( ToVec( e.Go.WorldPosition + Vector3.Up * 64 ) ); }
+			case 244 /*EntEyeAngles*/: case 227 /*EntGetAimVector*/: return R( id == 244 /*EntEyeAngles*/ ? ToAng( Live( a ).Go.WorldRotation ) : ToVec( Live( a ).Go.WorldRotation.Forward ) );
+			case 228 /*EntName*/: return R( Ent( a, 0 ).Go?.Name ?? "" );
+			case 241 /*EntNick*/: return R( Ent( a, 0 ).Go?.Name ?? "" );
+			case 240 /*EntUserID*/: return R( (double)Ent( a, 0 ).Index );
+			case 242 /*EntSteamID*/: return R( "STEAM_0:0:0" );
+			case 231 /*EntGetActiveWeapon*/: return R( State.Null );
+			case 236 /*EntIsOnGround*/: return R( LuaOps.Bool( Ent( a, 0 ).Go?.Components.Get<PlayerController>() is not { } gpc || gpc.IsOnGround ) );
+			case 232 /*EntSetNW*/: if ( Ent( a, 0 ).Shared is not null ) return LuaOps.Empty; Own( a ).Fields.RawSet( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ), LuaOps.At( a, 2 ) ); return LuaOps.Empty;
+			case 233 /*EntGetNW*/: return R( Net( a ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) ?? NetDefault( f.FnName ) );
+			case 234 /*EntGetNWString*/: return R( Net( a ).Fields.RawGetStr( "_nw_" + LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) ) ?? LuaOps.At( a, 2 ) ?? "" );
+			case 237 /*EntLocalToWorld*/:
 			{
 				var e = Live( a ); var l = GmcMath.Vec( a, 1 );
-				return R( ToVec( e.Go.WorldTransform.PointToWorld( ToV3( l ) ) ) );
+				return R( ToVec( GmcCalls.ToWorld( GmcModels.Where( e ), ToV3( l ) ) ) );
 			}
-			case EntWorldToLocal:
+			case 238 /*EntWorldToLocal*/:
 			{
 				var e = Live( a ); var l = GmcMath.Vec( a, 1 );
-				return R( ToVec( e.Go.WorldTransform.PointToLocal( ToV3( l ) ) ) );
+				return R( ToVec( GmcCalls.ToLocal( GmcModels.Where( e ), ToV3( l ) ) ) );
 			}
-			case EntStub:
+			case 229 /*EntStub*/:
 			{
 				var api = GmcApi.State.For( f.Env );
 				if ( api.Warned.Add( "Entity:" + f.FnName ) ) api.Unsupported.Add( "Entity:" + f.FnName );
@@ -553,22 +610,22 @@ public static class GmcWorld
 	static object[] WorldFn( GmcNative f, int id, object[] a )
 	{
 		var scene = Game.ActiveScene;
-		if ( id == EntsCreate && GmcWeapons.State.Client ) return R( State.Null );      // the server's run makes it
+		if ( id == 301 /*EntsCreate*/ && GmcWeapons.State.Client ) return R( State.Null );      // the server's run makes it
 		switch ( id )
 		{
-			case GetEntityFn:
+			case 300 /*GetEntityFn*/:
 			{
 				int i = (int)GmcMath.Num( a, 0 );
 				foreach ( var e in State.Cache.Values ) if ( e.Index == i && e.Alive ) return R( e );
 				return R( State.Null );
 			}
-			case LocalPlayerFn:
+			case 306 /*LocalPlayerFn*/:
 			{
 				if ( scene is null ) return R( State.Null );
 				foreach ( var p in AllPlayers() ) if ( !p.IsProxy ) return R( Wrap( p.GameObject ) );
 				return R( State.Null );
 			}
-			case PlayerGetAll:
+			case 305 /*PlayerGetAll*/:
 			{
 				var t = new LuaTable();
 				double n = 0;
@@ -576,15 +633,15 @@ public static class GmcWorld
 					foreach ( var p in AllPlayers() ) t.RawSet( ++n, Wrap( p.GameObject ) );
 				return R( t );
 			}
-			case PlayerGetCount: return R( scene is null ? 0.0 : (double)AllPlayers().Count() );
-			case PlayerGetByID:
+			case 309 /*PlayerGetCount*/: return R( scene is null ? 0.0 : (double)AllPlayers().Count() );
+			case 308 /*PlayerGetByID*/:
 			{
 				int want = (int)GmcMath.Num( a, 0 ), i = 0;
 				if ( scene is not null )
 					foreach ( var p in AllPlayers() ) if ( ++i == want ) return R( Wrap( p.GameObject ) );
 				return R( State.Null );
 			}
-			case EntsCreate:
+			case 301 /*EntsCreate*/:
 			{
 				var asked = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				var scripted = GmcEnts.Create( f.Env, asked ) ?? GmcEngine.Create( f.Env, asked );
@@ -595,42 +652,44 @@ public static class GmcWorld
 				State.Created.Add( e );
 				return R( e );
 			}
-			case PlayerIterator: return new object[] { new GmcNative( f.Env, EntsIterNext, "iterator" ), WorldFn( f, PlayerGetAll, LuaOps.Empty )[0], 0.0 };
-			case EntsIterator:
+			case 315 /*PlayerIterator*/: return new object[] { new GmcNative( f.Env, EntsIterNext, "iterator" ), WorldFn( f, PlayerGetAll, LuaOps.Empty )[0], 0.0 };
+			case 311 /*EntsIterator*/:
 			{
 				// for _, ent in ents.Iterator() do ... end
 				var all = (LuaTable)WorldFn( f, EntsGetAll, LuaOps.Empty )[0];
 				return new object[] { new GmcNative( f.Env, EntsIterNext, "iterator" ), all, 0.0 };
 			}
-			case EntsIterNext:
+			case 312 /*EntsIterNext*/:
 			{
 				var next = (double)a[1] + 1;
 				var v = ( (LuaTable)a[0] ).RawGetNum( next );
 				return v is null ? LuaOps.Empty : new object[] { next, v };
 			}
-			case EntsGetAll: return R( ListOf( AllEnts() ) );
-			case EntsGetByIndex: return WorldFn( f, GetEntityFn, a );
-			case EntsFindByClass:
-			case EntsFindByName:
+			case 304 /*EntsGetAll*/:
+				if ( f.FnName == "GetCount" ) return R( (double)AllEnts().Count() );
+				return R( ListOf( AllEnts() ) );
+			case 310 /*EntsGetByIndex*/: return WorldFn( f, GetEntityFn, a );
+			case 302 /*EntsFindByClass*/:
+			case 307 /*EntsFindByName*/:
 			{
 				var want = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				var found = new List<LuaEntity>();
 				foreach ( var e in AllEnts() )
-					if ( Wild( want, id == EntsFindByClass ? ClassOf( e ) : e.Go.Name ) ) found.Add( e );
+					if ( Wild( want, id == 302 /*EntsFindByClass*/ ? ClassOf( e ) : e.Go.Name ) ) found.Add( e );
 				return R( ListOf( found ) );
 			}
-			case EntsFindInSphere:
+			case 303 /*EntsFindInSphere*/:
 			{
 				var c = ToV3( GmcMath.Vec( a, 0 ) );
 				return R( Near( c, (float)GmcMath.Num( a, 1 ), Vector3.Zero, -2f ) );
 			}
-			case EntsFindInCone:
+			case 313 /*EntsFindInCone*/:
 			{
 				// ents.FindInCone( origin, direction, range, cosine )
 				var c = ToV3( GmcMath.Vec( a, 0 ) );
 				return R( Near( c, (float)GmcMath.Num( a, 2 ), ToV3( GmcMath.Vec( a, 1 ) ).Normal, (float)GmcMath.Num( a, 3 ) ) );
 			}
-			case EntsFindInBox:
+			case 314 /*EntsFindInBox*/:
 			{
 				var box = BBox.FromPoints( new[] { ToV3( GmcMath.Vec( a, 0 ) ), ToV3( GmcMath.Vec( a, 1 ) ) } );
 				var found = new List<LuaEntity>();
@@ -677,8 +736,8 @@ public static class GmcWorld
 
 	static object[] TraceFn( GmcNative f, int id, object[] a )
 	{
-		if ( id == PointContents ) return R( 0.0 );
-		if ( id == TraceEntityFn )
+		if ( id == 502 /*PointContents*/ ) return R( 0.0 );
+		if ( id == 503 /*TraceEntityFn*/ )
 		{
 			// util.TraceEntity( trace, ent ): a hull trace the size of the entity, as it stands now.
 			var given = LuaOps.At( a, 0 ) as LuaTable;
@@ -700,12 +759,12 @@ public static class GmcWorld
 		if ( scene is null ) return R( new LuaTable() );
 		var from = ToV3( start );
 		var to = ToV3( end );
-		var tr = scene.Trace.Ray( from, to );
-		if ( id == TraceHullFn )
+		var tr = GmcCalls.Ray( from, to );
+		if ( id == 501 /*TraceHullFn*/ )
 		{
 			var mins = args.RawGetStr( "mins" ) as LuaVec ?? new LuaVec( -1, -1, -1 );
 			var maxs = args.RawGetStr( "maxs" ) as LuaVec ?? new LuaVec( 1, 1, 1 );
-			tr = scene.Trace.Box( new BBox( ToV3( mins ), ToV3( maxs ) ), from, to );
+			tr = GmcCalls.Box( new BBox( ToV3( mins ), ToV3( maxs ) ), from, to );
 		}
 		// Masks without CONTENTS_MONSTER (MASK_SOLID_BRUSHONLY, MASK_OPAQUE, MASK_VISIBLE...) see only the map.
 		if ( args.RawGetStr( "mask" ) is double mask )
@@ -714,11 +773,12 @@ public static class GmcWorld
 			if ( ( m & 1 ) != 0 && ( m & 33554432 ) == 0 ) tr = tr.WithTag( "world" );
 			else if ( ( m & 1073741824 ) != 0 ) tr = tr.UseHitboxes();
 		}
+		if ( LuaOps.Truthy( args.RawGetStr( "ignoreworld" ) ) ) tr = tr.WithoutTags( "world" );
 		var filter = args.RawGetStr( "filter" );
-		if ( filter is LuaEntity fe && fe.Alive ) tr = tr.IgnoreGameObjectHierarchy( fe.Go );
+		if ( filter is LuaEntity fe && fe.Alive && fe.Go is not null ) tr = tr.IgnoreGameObjectHierarchy( fe.Go );
 		else if ( filter is LuaTable ft )
 			for ( int i = 1; ft.RawGet( (double)i ) is LuaEntity fi; i++ )
-				if ( fi.Alive ) tr = tr.IgnoreGameObjectHierarchy( fi.Go );
+				if ( fi.Alive && fi.Go is not null ) tr = tr.IgnoreGameObjectHierarchy( fi.Go );
 		var r = tr.Run();
 		if ( filter is LuaFunction ff )
 		{
@@ -731,7 +791,15 @@ public static class GmcWorld
 				r = tr.Run();
 			}
 		}
-		return R( GmcWeapons.TraceTable( r, from ) );
+		return R( Written( args, GmcWeapons.TraceTable( r, from ) ) );
+	}
+
+	/// <summary>A trace's output field: the table the caller wants the result in, in place of a new one.</summary>
+	static LuaTable Written( LuaTable args, LuaTable result )
+	{
+		if ( args.RawGetStr( "output" ) is not LuaTable into ) return result;
+		for ( int p = result.NextPosition( -1 ); p >= 0; p = result.NextPosition( p ) ) into.RawSet( result.KeyAt( p ), result.ValueAt( p ) );
+		return into;
 	}
 
 	// ---- net -------------------------------------------------------------------------------
@@ -763,39 +831,39 @@ public static class GmcWorld
 		var env = f.Env.Root;
 		switch ( id )
 		{
-			case NetStart:
+			case 400 /*NetStart*/:
 				State.Writing[env] = new GmcNetMsg { Name = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), FromRealm = RealmOf( env ) };
 				return R( LuaOps.True );
-			case NetReceive:
+			case 401 /*NetReceive*/:
 			{
 				if ( !State.NetReceivers.TryGetValue( env, out var d ) ) { d = new Dictionary<string, object>(); State.NetReceivers[env] = d; }
 				d[LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ).ToLowerInvariant()] = LuaOps.At( a, 1 );
 				return LuaOps.Empty;
 			}
-			case NetSend: case NetBroadcast: case NetSendToServer: case NetSendOmit:
+			case 402 /*NetSend*/: case 403 /*NetBroadcast*/: case 404 /*NetSendToServer*/: case 424 /*NetSendOmit*/:
 			{
 				var m = Cur( env, true );
 				State.Writing.Remove( env );
-				if ( id == NetSendToServer && RealmOf( env ) != "client" ) return LuaOps.Empty;
-				if ( id != NetSendToServer && RealmOf( env ) != "server" ) return LuaOps.Empty;
+				if ( id == 404 /*NetSendToServer*/ && RealmOf( env ) != "client" ) return LuaOps.Empty;
+				if ( id != 404 /*NetSendToServer*/ && RealmOf( env ) != "server" ) return LuaOps.Empty;
 				State.NetQueue.Add( m );
 				return LuaOps.Empty;
 			}
-			case NetWriteString: case NetWriteBool: case NetWriteInt: case NetWriteFloat: case NetWriteEntity: case NetWriteVector: case NetWriteAngle:
-			case NetWriteTable: case NetWriteColor:
+			case 405 /*NetWriteString*/: case 406 /*NetWriteBool*/: case 407 /*NetWriteInt*/: case 408 /*NetWriteFloat*/: case 409 /*NetWriteEntity*/: case 410 /*NetWriteVector*/: case 411 /*NetWriteAngle*/:
+			case 412 /*NetWriteTable*/: case 413 /*NetWriteColor*/:
 			{
 				var v = LuaOps.At( a, 0 );
-				if ( id == NetWriteVector ) v = ( (LuaVec)v ).Copy();
-				else if ( id == NetWriteAngle ) v = ( (LuaAng)v ).Copy();
+				if ( id == 410 /*NetWriteVector*/ ) v = ( (LuaVec)v ).Copy();
+				else if ( id == 411 /*NetWriteAngle*/ ) v = ( (LuaAng)v ).Copy();
 				Cur( env, true ).Values.Add( v );
 				return LuaOps.Empty;
 			}
-			case NetWriteData: Cur( env, true ).Values.Add( LuaOps.At( a, 0 ) ); return LuaOps.Empty;
-			case NetReadString: case NetReadBool: case NetReadInt: case NetReadFloat: case NetReadEntity: case NetReadVector: case NetReadAngle:
-			case NetReadTable: case NetReadColor: case NetReadData:
+			case 425 /*NetWriteData*/: Cur( env, true ).Values.Add( LuaOps.At( a, 0 ) ); return LuaOps.Empty;
+			case 414 /*NetReadString*/: case 415 /*NetReadBool*/: case 416 /*NetReadInt*/: case 417 /*NetReadFloat*/: case 418 /*NetReadEntity*/: case 419 /*NetReadVector*/: case 420 /*NetReadAngle*/:
+			case 421 /*NetReadTable*/: case 422 /*NetReadColor*/: case 426 /*NetReadData*/:
 				return R( NextValue( Cur( env, false ) ) );
-			case NetBytesWritten: return R( (double)Cur( env, true ).Values.Count );
-			case NetIncoming: return R( 0.0 );
+			case 423 /*NetBytesWritten*/: return R( (double)Cur( env, true ).Values.Count );
+			case 427 /*NetIncoming*/: return R( 0.0 );
 		}
 		throw new LuaError( "unknown net function " + id );
 	}
@@ -811,8 +879,15 @@ public static class GmcWorld
 			var box = GmcState.Box;
 			var target = m.FromRealm == "server" ? box.ClientEnv : box.ServerEnv;
 			if ( target is null ) continue;
-			if ( !State.NetReceivers.TryGetValue( target.Root, out var d ) || !d.TryGetValue( m.Name.ToLowerInvariant(), out var fn ) ) continue;
+			// GMod's own net.lua, when it is loaded, keeps the receivers in net.Receivers.
+			var lower = m.Name.ToLowerInvariant();
+			object fn = ( ( target.GetGlobal( "net" ) as LuaTable )?.RawGetStr( "Receivers" ) as LuaTable )?.RawGetStr( lower );
+			if ( fn is null && State.NetReceivers.TryGetValue( target.Root, out var d ) && d.TryGetValue( lower, out var own ) ) fn = own;
+			if ( fn is null ) continue;
+			bool was = GmcWeapons.State.Client;
+			GmcWeapons.State.Client = target == box.ClientEnv && box.ClientEnv != box.ServerEnv;
 			m.Pos = 0;
+			State.Reading.TryGetValue( target.Root, out var outer );      // a receiver that sends can start another
 			State.Reading[target.Root] = m;
 			try
 			{
@@ -826,7 +901,8 @@ public static class GmcWorld
 				box.Errors.Add( "net." + m.Name + ": " + e.Traceback() );
 				Log.Warning( "[gmodcompat] net receiver '" + m.Name + "': " + e.Traceback() );
 			}
-			State.Reading.Remove( target.Root );
+			GmcWeapons.State.Client = was;
+			if ( outer is null ) State.Reading.Remove( target.Root ); else State.Reading[target.Root] = outer;
 		}
 	}
 }

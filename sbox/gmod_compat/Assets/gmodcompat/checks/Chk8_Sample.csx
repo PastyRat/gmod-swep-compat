@@ -13,6 +13,7 @@ public static class GmcSample
 		if ( !LuaOps.Truthy( w.RawGetStr( "Spawnable" ) ) && !LuaOps.Truthy( w.RawGetStr( "AdminSpawnable" ) ) && !LuaOps.Truthy( w.RawGetStr( "AdminOnly" ) ) ) return "";
 		var hold = ( w.RawGetStr( "HoldType" ) as string ?? "" ).ToLowerInvariant();
 		var ammo = ( ( w.RawGetStr( "Primary" ) as LuaTable )?.RawGetStr( "Ammo" ) as string ?? "" ).ToLowerInvariant();
+		if ( ammo == "" ) ammo = ( w.RawGetStr( "Ammo" ) as string ?? "" ).ToLowerInvariant();      // some bases fill in Primary only when the weapon is made
 		if ( hold == "melee" || hold == "melee2" || hold == "knife" || hold == "fist" ) return "melee";
 		if ( hold == "grenade" ) return "grenade";
 		if ( ammo.StartsWith( "rpg" ) ) return "rocket";
@@ -23,11 +24,13 @@ public static class GmcSample
 	}
 
 	/// <summary>"type=class" for up to n weapons of each type, spread over the class list, and always the same ones for the same addons.</summary>
-	static List<string> Pick( int n )
+	static List<string> Pick( int n, string section )
 	{
 		var found = new Dictionary<string, List<string>>();
 		var get = ( GmcState.Box.ServerEnv.GetGlobal( "weapons" ) as LuaTable )?.RawGetStr( "Get" );
-		foreach ( var c in GmcWeapons.State.AllClasses.ToList() ) Sort( found, get, c );
+		var folders = GmcSpawnMenu.Folders();
+		foreach ( var c in GmcWeapons.State.AllClasses.ToList() )
+			if ( section == "" || GmcSpawnMenu.FolderOf( folders, c ).Contains( section ) ) Sort( found, get, c );
 		var picked = new List<string>();
 		foreach ( var t in Types ) if ( found.TryGetValue( t, out var all ) ) Spread( picked, t, all, n );
 		return picked;
@@ -59,11 +62,14 @@ public static class GmcSample
 	}
 
 	/// <summary>Gives the player n weapons of each type; answers "type=class,type=class...".</summary>
-	public static string Give( int n )
+	public static string Give( int n ) => GiveFrom( n, "" );
+
+	/// <summary>The same, only from the spawn menu sections with this text in their name.</summary>
+	public static string GiveFrom( int n, string section )
 	{
 		var player = Game.ActiveScene.GetAllComponents<Player>().FirstOrDefault();
 		if ( player is null ) return "no player";
-		var picked = Pick( n );
+		var picked = Pick( n, section );
 		foreach ( var p in picked ) GmcSwep.Give( player, p.Split( '=' )[1] );
 		return string.Join( ",", picked );
 	}

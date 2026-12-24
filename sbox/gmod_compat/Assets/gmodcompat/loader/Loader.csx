@@ -284,80 +284,27 @@ public sealed class GmcWeaponGetFn : LuaFunction
 		if ( a is not string name ) return _inner.Invoke1( a );
 		var box = GmcState.Box;
 		if ( box.KeepClasses && box.MergedClasses.TryGetValue( _env.Realm + " " + name, out var kept ) ) { LuaOps.S.Multi = null; return kept; }
-		var made = Build( name, 0 );
+		var made = Build( name );
 		if ( made is null ) return _inner.Invoke1( a );
 		LuaOps.S.Multi = null;
 		return made;
 	}
 
-	LuaTable Build( string name, int depth )
+	/// <summary>The class's registered table and its bases', or null when one is missing. LuaTable.Chain makes the copy when it is needed.</summary>
+	LuaTable Build( string name )
 	{
-		if ( depth > 40 ) throw new LuaError( "stack overflow (weapon base classes)" );
-		if ( LuaOps.Call1( _lib.RawGetStr( "GetStored" ), name ) is not LuaTable stored ) return null;
-		var made = new LuaTable( 0, stored.OrderCount + 8 );
-		int pos = -1;
-		while ( ( pos = stored.NextPosition( pos ) ) >= 0 )
+		var chain = new List<LuaTable>();
+		while ( chain.Count <= 40 )
 		{
-			var v = stored.ValueAt( pos );
-			made.RawSet( stored.KeyAt( pos ), v is LuaTable sub ? GmcClasses.Copy( sub, null, 0 ) : v );
+			if ( LuaOps.Call1( _lib.RawGetStr( "GetStored" ), name ) is not LuaTable stored ) return null;
+			chain.Add( stored );
+			var bas = stored.RawGetStr( "Base" );
+			if ( !LuaOps.Truthy( bas ) ) bas = "weapon_base";
+			if ( bas is not string next ) return null;
+			if ( next == name ) return new LuaTable { Chain = chain.ToArray() };
+			name = next;
 		}
-		var bas = made.RawGetStr( "Base" );
-		if ( !LuaOps.Truthy( bas ) ) { bas = "weapon_base"; made.RawSet( "Base", bas ); }
-		if ( bas is string baseName )
-		{
-			if ( baseName == name ) return made;
-			var from = Build( baseName, depth + 1 );
-			if ( from is null ) return null;
-			GmcClasses.Inherit( made, from, 0 );
-			return made;
-		}
-		return null;
-	}
-}
-
-/// <summary>The table work of GmcTableCopyFn and GmcWeaponGetFn, as GMod's Lua does it.</summary>
-public static class GmcClasses
-{
-	public static LuaTable Copy( LuaTable t, Dictionary<object, LuaTable> seen, int depth )
-	{
-		if ( depth > 80 ) throw new LuaError( "stack overflow (table.Copy)" );
-		var copy = new LuaTable( t.Count, t.Hash is null ? 0 : t.OrderCount );
-		copy.Meta = t.Meta;
-		bool raw = t.Meta is null || t.Meta.RawGetStr( "__newindex" ) is null;
-		int pos = -1;
-		while ( ( pos = t.NextPosition( pos ) ) >= 0 )
-		{
-			var k = t.KeyAt( pos );
-			var v = t.ValueAt( pos );
-			if ( v is LuaTable sub )
-			{
-				seen ??= new Dictionary<object, LuaTable>();
-				seen[t] = copy;
-				if ( seen.TryGetValue( sub, out var have ) ) v = have;
-				else v = Copy( sub, seen, depth + 1 );
-			}
-			if ( raw ) copy.RawSet( k, v ); else LuaOps.SetIndex( copy, k, v );
-		}
-		return copy;
-	}
-
-	/// <summary>The module's local TableInherit: copies what t lacks from its base.</summary>
-	public static void Inherit( LuaTable t, LuaTable from, int depth )
-	{
-		if ( depth > 80 ) throw new LuaError( "stack overflow (TableInherit)" );
-		int pos = -1;
-		while ( ( pos = from.NextPosition( pos ) ) >= 0 )
-		{
-			var k = from.KeyAt( pos );
-			var have = t.RawGet( k );
-			if ( have is null && t.Meta is not null ) have = LuaOps.Index( t, k );
-			if ( have is null )
-			{
-				if ( t.Meta is null ) t.RawSet( k, from.ValueAt( pos ) ); else LuaOps.SetIndex( t, k, from.ValueAt( pos ) );
-			}
-			else if ( have is LuaTable a && from.ValueAt( pos ) is LuaTable b && !( k is string s && s == "BaseClass" ) ) Inherit( a, b, depth + 1 );
-		}
-		if ( t.Meta is null ) t.RawSet( "BaseClass", from ); else LuaOps.SetIndex( t, "BaseClass", from );
+		throw new LuaError( "stack overflow (weapon base classes)" );
 	}
 }
 
@@ -452,6 +399,10 @@ public static class GmcLoader
 		{
 			var fn = chunk.Load( env );
 			var first = LuaOps.Call0( fn );
+			if ( chunkName == "gmod/lua/includes/util.lua" ) GmcTypeFn.Install( env );
+			else if ( chunkName == "gmod/lua/includes/modules/hook.lua" ) GmcHookRun.Install( env );
+			// One addon's functions in C#: ApiArc9.csx says why.
+			else if ( chunkName.Contains( "/weapons/arc9_base/" ) ) GmcArc9.Install( env, chunkName );
 			return first;
 		}
 		finally
@@ -547,6 +498,7 @@ public sealed class GmcDriver : Component, Global.IPlayerEvents, Global.IConnect
 
 	protected override void OnUpdate()
 	{
+		GmcApi.State.FrameFrom = GmcApi.Sys.Elapsed.TotalSeconds;
 		var box = GmcState.Box;
 		try
 		{
@@ -756,7 +708,8 @@ public sealed class GmcDriver : Component, Global.IPlayerEvents, Global.IConnect
 			box.Steps.Add( new GmcRunStep { Realm = "client", Chunk = f.Chunk, Lua = f.Lua, Group = "", Kind = "base", Name = "" } );
 		}
 
-		var run = box.Files.Where( f => f.Run && f.Kind != "base" ).OrderBy( f => f.Order ).ThenBy( f => f.Addon ).ThenBy( f => f.Lua ).ToList();
+		// By name through all addons, as in GMod: an addon's autorun file can prepare what another addon's later one reads.
+		var run = box.Files.Where( f => f.Run && f.Kind != "base" ).OrderBy( f => f.Order ).ThenBy( f => f.Lua.ToLowerInvariant(), StringComparer.Ordinal ).ThenBy( f => f.Addon ).ToList();
 		foreach ( var f in run ) AddSteps( box, f );
 		box.Log.Add( "run plan: " + box.Steps.Count + " steps" );
 	}
@@ -868,10 +821,10 @@ public sealed class GmcDriver : Component, Global.IPlayerEvents, Global.IConnect
 		if ( box.Stage == 2 )
 		{
 			// Reads the slot files ahead, a few per frame; filling them (GmcMenu.Update) then finds them in memory.
-			while ( box.SlotIndex < 500 )
+			while ( box.SlotIndex < 100 + GmcSwep.Slots )
 			{
 				var i = box.SlotIndex++;
-				GameResource.Load<ScriptedEntity>( i < 400 ? GmcSwep.SlotPath( i ) : GmcEnts.SlotPath( i - 400 ) );
+				GameResource.Load<ScriptedEntity>( i < 100 ? GmcEnts.SlotPath( i ) : GmcSwep.SlotPath( i - 100 ) );
 				if ( box.Clock.Spent() ) return;
 			}
 			box.Stage = 3;
@@ -1098,6 +1051,7 @@ public sealed class GmcDriver : Component, Global.IPlayerEvents, Global.IConnect
 		if ( !box.Started )
 		{
 			box.Started = true;
+			GmcPicker.Check();
 			RunHook( box.ServerEnv, "Initialize" );
 			RunHook( box.ClientEnv, "Initialize" );
 			RunHook( box.ServerEnv, "InitPostEntity" );
@@ -1105,11 +1059,19 @@ public sealed class GmcDriver : Component, Global.IPlayerEvents, Global.IConnect
 			foreach ( var p in Game.ActiveScene.GetAllComponents<Player>() )
 				RunHook( box.ServerEnv, "PlayerInitialSpawn", GmcWorld.Wrap( p.GameObject ) );
 		}
+		GmcPicker.Update();
 		GmcWorld.PumpNet();
 		GmcEngine.Update();
 		GmcApi.RunCommands();
 		if ( box.ServerEnv is not null ) { GmcApi.RunTimers( box.ServerEnv ); RunHook( box.ServerEnv, "Think" ); RunHook( box.ServerEnv, "Tick" ); }
-		if ( box.ClientEnv is not null ) { GmcApi.RunTimers( box.ClientEnv ); RunHook( box.ClientEnv, "Think" ); }
+		if ( box.ClientEnv is not null )
+		{
+			GmcWeapons.State.Client = box.ClientEnv != box.ServerEnv;      // what it does to the world is the server's to do
+			GmcApi.RunTimers( box.ClientEnv );
+			RunHook( box.ClientEnv, "Think" );
+			GmcWeapons.State.Client = false;
+		}
+		GmcModels.World();
 		GmcWorld.PumpNet();
 	}
 

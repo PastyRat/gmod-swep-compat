@@ -29,7 +29,15 @@ public sealed class GmcSwepInst
 	public double SeqDuration = 1;
 	public int SeqActivity;
 	public double SeqStart;             // CurTime it started
+	public double SeqRate = 1, SeqCycle0;   // its speed (negative: backwards) and where in it SeqStart was
+	public int SeqSerial, VmSerial;     // counts the sequences started; the one PlayViewModelEvents follows
+	public bool Graph, GraphDirty;      // the view model plays on our own graph (any sequence, any speed) instead of the mount's; not told yet
+	public GmcCs View;                  // what Lua set on the view model (GmcModels.ViewOf)
+	public bool HideDrawn;              // PreDrawViewModel said not to draw it
 	public bool ByName;                 // the last clip was played by sequence name (not by a mount method)
+	public GameObject OwnerGo;          // the owner when last asked, and when that was
+	public double OwnerAt = -1;
+	public LuaEntity OwnerEnt;          // the entity of the owner GetOwner last answered with
 	public string BodyLast;             // the holder's last body gesture and when, so one shot doesn't start it twice
 	public double BodyAt;
 	// Sights and scopes (GmcSight): the client-side instance, the screen it was made for, and what ply:SetFOV / DrawViewModel asked for.
@@ -40,7 +48,7 @@ public sealed class GmcSwepInst
 	public double FovFrom = 75, FovTo = 75, FovStart, FovTime;
 	public bool HideView;
 	public bool ShellReload, MountReload;   // inside RELOAD_START ... RELOAD_FINISH; a whole reload the mount plays and holds
-	public long VmBody;                 // vm:SetBodygroup, packed as in LuaSwep.LookViewBody
+	public long VmBody, VmBody2;        // groups 0-7 and 8-15; vm:SetBodygroup, packed as in LuaSwep.LookViewBody
 	public int Skin, VmSkin;            // ent:SetSkin / vm:SetSkin (Source skins = the mount's "Skin N" material groups)
 	public int VmClipNext;
 	public bool Errored;                // a Lua error in this weapon was reported already
@@ -55,7 +63,13 @@ public sealed class GmcLook
 	public GameObject WorldGo, StockGo, ViewGo;      // the engine's current world and view model; the stock stand-in
 	public string DropPath, WorldPath, ViewPath;
 	public int DropSkin = -1, WorldSkin = -1, ViewSkin = -1;
-	public long ViewBody;
+	public long ViewBody, ViewBody2;
+	public SkinnedModelRenderer Dressed;             // the renderer Lua's materials were put on, and which
+	public string DressedAs;
+	public SkinnedModelRenderer Hands;         // the player's arms on the view model
+	public string GraphClip, GraphShown;             // sequence on our own graph (null: the mount animates), and the one the renderer has
+	public float GraphStart, GraphCycle, GraphRate = 1f, GraphLength = 1f;
+	public float DepthS = 1f, DepthK = 1f;           // how the engine and Sights stretch the view model's depth
 	public GameObject VmObject;
 	public Source1.ViewModel Vm;
 	public bool ViewFallback;
@@ -91,10 +105,15 @@ public sealed class GmcSwepState
 	public string GivePrefix;     // tests only: GmcSwepCheck.GiveAll gives only classes starting with this
 	public string PendingClass;   // the Lua class GmcSwep.Give is picking up (LuaSwep.OnAdding reads it)
 	public readonly Dictionary<int, string> ActNames = new();   // ACT_* number -> name, for SendWeaponAnim
+	public readonly Dictionary<string, int> SeqIds = new();     // lower-case sequence name -> id
 	public readonly List<string> SeqNames = new();              // vm:LookupSequence( name ) ids (1-based)
 	public readonly List<string> AnimLog = new();               // tests: activities sent, while LogAnims is on
 	public bool LogAnims;
 	public readonly Dictionary<Guid, GmcSwepInst> Insts = new();
+	// Bullets fired from inside a bullet's callback (see GmcWeapons.FireBullets).
+	public int BulletDepth;
+	public double BulletAt = -1;
+	public readonly List<GmcBullet> LaterBullets = new();
 	public readonly Dictionary<string, string> ClassBySlot = new();          // slot resource path -> GMod class
 	public readonly Dictionary<string, int> AmmoIds = new();                  // lower-case ammo name -> id
 	public readonly List<string> AmmoNames = new();
@@ -112,11 +131,20 @@ public sealed class GmcSwepState
 	public bool SlotsDone;
 }
 
+/// <summary>A FireBullets call that waits until the bullet whose callback made it is done.</summary>
+public sealed class GmcBullet
+{
+	public GmcNative Fn;
+	public LuaEntity Shooter;
+	public LuaTable Table;
+	public GmcSwepInst Swep;
+}
+
 public static class GmcWeapons
 {
 	public static readonly GmcSwepState State = new GmcSwepState();
-	public static readonly LuaTable Methods = new LuaTable();         // for weapon entities
-	public static readonly LuaTable PlayerMethods = new LuaTable();   // for player entities
+	public static readonly LuaTable Methods = new LuaTable { Watched = true };         // for weapon entities
+	public static readonly LuaTable PlayerMethods = new LuaTable { Watched = true };   // for player entities
 
 	public const int WGetOwner = 600, WClip1 = 601, WClip2 = 602, WSetClip1 = 603, WSetClip2 = 604, WGetPrimaryAmmoType = 605, WGetSecondaryAmmoType = 606,
 		WSetNextPrimaryFire = 607, WSetNextSecondaryFire = 608, WGetNextPrimaryFire = 609, WGetNextSecondaryFire = 610, WDefaultReload = 611,
@@ -152,7 +180,7 @@ public static class GmcWeapons
 			F( Methods, env, "SetSkin", WSetSkin ); F( Methods, env, "GetSkin", WGetSkin );
 			F( Methods, env, "GetSequence", WGetSequence ); F( Methods, env, "GetSequenceActivity", WGetSeqAct );
 			F( Methods, env, "GetSlot", WGetSlot ); F( Methods, env, "GetSlotPos", WGetSlot );
-			string[] stubs = { "CallOnClient", "SetLastShootTime", "SetBodygroup", "SetAnimation", "StopSound",
+			string[] stubs = { "SetLastShootTime", "SetBodygroup", "SetAnimation", "StopSound",
 				"SetNWVarProxy", "AddCallback", "DrawShadow", "SetNoDraw", "SetModel", "SetMaterial", "SetColor", "SetRenderMode", "SetSolid", "SetMoveType",
 				"SetParent", "SetOwner", "SetLagCompensated", "DrawWorldModel", "DrawViewModel", "SetPos", "SetAngles", "Spawn", "Activate", "SetClip", "ResetSequence",
 				"SetSequence", "ResetSequenceInfo", "SetCycle", "SetPlaybackRate", "SetNextPrimaryFireOnClient", "SetPlayerAnimation", "SetNetworkedBool" };
@@ -160,7 +188,7 @@ public static class GmcWeapons
 
 			var utilLib = env.G.RawGetStr( "util" ) as LuaTable;
 			if ( utilLib is null ) { utilLib = new LuaTable(); env.G.RawSet( "util", utilLib ); }
-			F( utilLib, env, "BlastDamage", WBlast );
+			F( utilLib, env, "BlastDamage", WBlast ); F( utilLib, env, "BlastDamageInfo", WBlast );
 			var soundLib = env.G.RawGetStr( "sound" ) as LuaTable;
 			if ( soundLib is null ) { soundLib = new LuaTable(); env.G.RawSet( "sound", soundLib ); }
 			F( soundLib, env, "Play", WSoundPlay );
@@ -174,9 +202,9 @@ public static class GmcWeapons
 			F( PlayerMethods, env, "Crouching", PCrouching ); F( PlayerMethods, env, "IsSprinting", PSprinting ); F( PlayerMethods, env, "GetViewModel", PGetViewModel ); F( PlayerMethods, env, "GetWeapons", PGetWeapons );
 			F( PlayerMethods, env, "HasWeapon", PHasWeapon ); F( PlayerMethods, env, "GetWeapon", PGetWeapon ); F( PlayerMethods, env, "SelectWeapon", PSelectWeapon );
 			F( PlayerMethods, env, "EyeAngles", PEyeAngles ); F( PlayerMethods, env, "GetWeaponCount", PGetWeaponCount ); F( PlayerMethods, env, "SetEyeAngles", PSetEyeAngles );
-			foreach ( var n in new[] { "SetAnimation", "DoAttackEvent", "DoSecondaryAttack", "DoReloadEvent" } ) F( PlayerMethods, env, n, PGesture );
-			string[] noops = { "MuzzleFlash", "DoCustomAnimEvent", "LagCompensation", "DoAnimationEvent", "PrintMessage", "ChatPrint", "SetAmmoWeaponSlot",
-				"DrawWorldModel", "AnimRestartGesture", "AnimResetGestureSlot", "RestartGesture",
+			foreach ( var n in new[] { "SetAnimation", "DoAttackEvent", "DoSecondaryAttack", "DoReloadEvent", "DoAnimationEvent", "AnimRestartGesture" } ) F( PlayerMethods, env, n, PGesture );
+			string[] noops = { "MuzzleFlash", "DoCustomAnimEvent", "LagCompensation", "PrintMessage", "ChatPrint", "SetAmmoWeaponSlot",
+				"DrawWorldModel", "AnimResetGestureSlot", "RestartGesture",
 				"ShouldDropWeapon", "SetCanZoom", "SetDSP", "ScreenFade", "SendLua", "ResetHull", "SetHull", "SetHullDuck", "SetStepSize", "SetCrouchedWalkSpeed",
 				"SetRunSpeed", "SetWalkSpeed", "SetJumpPower", "SetSlowWalkSpeed", "SetLadderClimbSpeed", "SetMaxSpeed", "AddFrags", "AddDeaths", "SetNoTarget", "DropWeapon",
 				"UnLock", "Lock", "Freeze", "SetUnDuckSpeed", "SetDuckSpeed", "ExitVehicle", "EnterVehicle", "SetObserverMode", "SetActiveWeapon" };
@@ -189,7 +217,7 @@ public static class GmcWeapons
 			string[] trues = { "IsAdmin", "IsSuperAdmin", "IsPlayer" };
 			foreach ( var n in trues ) F( PlayerMethods, env, n, PTrue );
 			string[] zeros = { "Ping", "Frags", "Deaths", "GetObserverMode", "GetBodygroup", "FlashlightIsOn", "GetDuckSpeed",
-				"GetUnDuckSpeed", "GetStepSize", "GetMaxSpeed", "GetCanZoom", "GetNumBodyGroups", "GetSequence", "GetCycle", "GetPlaybackRate", "GetFlexNum" };
+				"GetUnDuckSpeed", "GetStepSize", "GetMaxSpeed", "GetSlowWalkSpeed", "GetCrouchedWalkSpeed", "GetCanZoom", "GetNumBodyGroups", "GetSequence", "GetCycle", "GetPlaybackRate", "GetFlexNum" };
 			foreach ( var n in zeros ) F( PlayerMethods, env, n, PZero );
 			F( PlayerMethods, env, "SequenceDuration", PDuration );
 			F( PlayerMethods, env, "SelectWeightedSequence", PZero ); F( PlayerMethods, env, "LookupSequence", PZero );
@@ -219,13 +247,25 @@ public static class GmcWeapons
 	static double Now() => GmcApi.State.Now;
 
 	/// <summary>Our own sequence id for a clip name (the same ids vm:LookupSequence hands out).</summary>
-	static double SeqId( string name )
+	public static double SeqId( string name )
 	{
 		if ( name is null || name == "" ) return 0.0;
-		int si = -1;
-		for ( int i = 0; i < State.SeqNames.Count; i++ ) if ( string.Equals( State.SeqNames[i], name, StringComparison.OrdinalIgnoreCase ) ) { si = i; break; }
-		if ( si < 0 ) { State.SeqNames.Add( name ); si = State.SeqNames.Count - 1; }
-		return si + 1;
+		var key = name.ToLowerInvariant();
+		if ( State.SeqIds.TryGetValue( key, out var id ) ) return id;
+		State.SeqNames.Add( name );
+		State.SeqIds[key] = State.SeqNames.Count;
+		return State.SeqNames.Count;
+	}
+
+	public static string SeqName( int id ) => id >= 1 && id <= State.SeqNames.Count ? State.SeqNames[id - 1] : null;
+
+	/// <summary>vm:SetBodygroup(): sixteen groups are kept (and sent to a guest).</summary>
+	public static void SetVmGroup( GmcSwepInst s, int group, int value )
+	{
+		if ( group < 0 || group > 15 || value < 0 || value > 254 ) return;
+		int shift = ( group & 7 ) * 8;
+		if ( group < 8 ) s.VmBody = ( s.VmBody & ~( 255L << shift ) ) | ( (long)( value + 1 ) << shift );
+		else s.VmBody2 = ( s.VmBody2 & ~( 255L << shift ) ) | ( (long)( value + 1 ) << shift );
 	}
 
 	/// <summary>ent:GetSequenceActivity( seq ): the ACT_* number of one of the view model's sequences, -1 when unknown.</summary>
@@ -240,27 +280,32 @@ public static class GmcWeapons
 	}
 
 	/// <summary>The active Lua weapon of the player a view-model proxy (ply:GetViewModel()) belongs to.</summary>
-	/// <summary>A view-model sequence's length from the packaged table, or null when that doesn't have it.</summary>
-	static double? ClipLength( GmcSwepInst s, string seq )
+	/// <summary>A view-model sequence's length from the packaged table or the model itself; null when neither has it.</summary>
+	public static double? ClipLength( GmcSwepInst s, string seq )
 	{
 		var t = s.Ent is null ? null : GmcSound.VmActs( GmcSwep.VmKey( s ) );
-		if ( t is null || !t.Durations.TryGetValue( seq.ToLowerInvariant(), out var d ) ) return null;
-		return d;
+		if ( t is not null && t.Durations.TryGetValue( seq.ToLowerInvariant(), out var d ) ) return d;
+		return s.Ent is not null && GmcModels.ClipOf( GmcModels.Skel( GmcSwep.VmKey( s ) ), seq ) is { } c ? (double)c.Duration : null;
 	}
 
-	static GmcSwepInst VmInst( object[] a )
+	public static GmcSwepInst VmInst( object[] a ) => InstOfView( LuaOps.At( a, 0 ) as LuaEntity );
+
+	public static GmcSwepInst InstOfView( LuaEntity vm )
 	{
-		var vm = LuaOps.At( a, 0 ) as LuaEntity;
 		// Only view model 0 exists here: GetViewModel( 1 ) isn't valid and plays nothing.
 		if ( vm is null || vm.VmOwner is null || vm.VmIndex != 0 || !vm.VmOwner.Alive ) return null;
-		return vm.VmOwner.Go.Components.Get<PlayerInventory>()?.ActiveWeapon is LuaSwep vs && vs.IsValid() ? GmcSwep.Inst( vs ) : null;
+		if ( GmcFast.InventoryOf( vm.VmOwner )?.ActiveWeapon is not LuaSwep vs || !vs.IsValid() ) return null;
+		if ( vm.InHand == vs && vm.InHandInst is not null && vm.InHandInst.Swep == vs ) return vm.InHandInst;
+		vm.InHandInst = GmcSwep.Inst( vs );
+		vm.InHand = vs;
+		return vm.InHandInst;
 	}
 
 	/// <summary>The object a view-model entity stands for right now: its owner's active Lua weapon's, while that has an animated view model.</summary>
 	public static GameObject VmObject( LuaEntity vm )
 	{
 		if ( vm.VmIndex != 0 || !vm.VmOwner.Alive ) return null;
-		if ( vm.VmOwner.Go.Components.Get<PlayerInventory>()?.ActiveWeapon is not LuaSwep w || !w.IsValid() ) return null;
+		if ( GmcFast.InventoryOf( vm.VmOwner )?.ActiveWeapon is not LuaSwep w || !w.IsValid() ) return null;
 		if ( !State.Insts.TryGetValue( w.GameObject.Id, out var s ) || s.Vm is null || !s.Vm.IsValid() ) return null;
 		return s.FirstPerson;
 	}
@@ -317,10 +362,17 @@ public static class GmcWeapons
 	public static GameObject OwnerGo( GmcSwepInst s )
 	{
 		var p = s.Swep is not null && s.Swep.IsValid() ? s.Swep.Owner : null;
-		return p is not null && p.IsValid() ? p.GameObject : null;
+		if ( p is not null && p.IsValid() )
+		{
+			s.OwnerGo = p.GameObject;
+			s.OwnerAt = GmcApi.State.Now;
+			return s.OwnerGo;
+		}
+		// GMod removes a weapon at the end of the tick: one that removes itself in Think still has its owner for the rest of it (a stripped one has left the inventory but isn't destroyed yet).
+		return s.OwnerAt == GmcApi.State.Now && s.OwnerGo is not null && s.OwnerGo.IsValid() ? s.OwnerGo : null;
 	}
 
-	static LuaEntity Owner( GmcSwepInst s )
+	public static LuaEntity Owner( GmcSwepInst s )
 	{
 		var go = OwnerGo( s );
 		return go is null ? GmcWorld.State.Null : GmcWorld.Wrap( go );
@@ -450,27 +502,37 @@ public static class GmcWeapons
 
 	static object[] WeaponFn( GmcNative f, int id, object[] a )
 	{
-		if ( id == WStub )
+		if ( id == 623 /*WStub*/ )
 		{
 			var api = GmcApi.State.For( f.Env );
 			if ( api.Warned.Add( "Weapon:" + f.FnName ) ) api.Unsupported.Add( "Weapon:" + f.FnName );
 			return LuaOps.Empty;
 		}
-		if ( State.Client && ( id == WBlast || id == WSoundPlay ) ) return LuaOps.Empty;
-		if ( id == WBlast )
+		if ( State.Client && ( id == 634 /*WBlast*/ || id == 635 /*WSoundPlay*/ ) ) return LuaOps.Empty;
+		if ( id == 634 /*WBlast*/ )
 		{
+			// util.BlastDamageInfo( dmginfo, pos, radius ): dmginfo is our PropObject
+			if ( f.FnName == "BlastDamageInfo" )
+			{
+				if ( LuaOps.At( a, 0 ) is LuaTable di )
+				{
+					double power = di.RawGetStr( "\u0001Damage" ) is double dd ? dd : 0;
+					Blast( V3( GmcMath.Vec( a, 1 ) ), GmcMath.Num( a, 2, 100 ), power, di.RawGetStr( "\u0001Attacker" ) as LuaEntity, di.RawGetStr( "\u0001Inflictor" ) as LuaEntity );
+				}
+				return LuaOps.Empty;
+			}
 			// util.BlastDamage( inflictor, attacker, pos, radius, damage )
 			Blast( V3( GmcMath.Vec( a, 2 ) ), GmcMath.Num( a, 3, 100 ), GmcMath.Num( a, 4, 10 ), LuaOps.At( a, 1 ) as LuaEntity, LuaOps.At( a, 0 ) as LuaEntity );
 			return LuaOps.Empty;
 		}
-		if ( id == WSoundPlay )
+		if ( id == 635 /*WSoundPlay*/ )
 		{
 			var spos = GmcMath.Vec( a, 1 );
 			var holder = GmcWorld.State.Null;
 			Sound.Play( "mount://gmod/sound/" + Str( a, 0 ) + ".vsnd", V3( spos ) );
 			return LuaOps.Empty;
 		}
-		if ( id == WSeq )
+		if ( id == 632 /*WSeq*/ )
 		{
 			if ( LuaOps.At( a, 0 ) is not LuaEntity se || se.Swep is null ) return R( 1.0 );
 			// SequenceDuration( seq ): that sequence's own length when the view model has it.
@@ -481,7 +543,7 @@ public static class GmcWeapons
 			}
 			return R( se.Swep.SeqDuration );
 		}
-		if ( id == WSetSkin )
+		if ( id == 638 /*WSetSkin*/ )
 		{
 			if ( LuaOps.At( a, 0 ) is LuaEntity ke && ke.Swep is not null )
 			{
@@ -489,48 +551,48 @@ public static class GmcWeapons
 			}
 			return LuaOps.Empty;
 		}
-		if ( id == WGetSkin ) return R( LuaOps.At( a, 0 ) is LuaEntity ke2 && ke2.Swep is not null ? (double)ke2.Swep.Skin : 0.0 );
-		if ( id == WGetSequence ) return R( LuaOps.At( a, 0 ) is LuaEntity ge && ge.Swep is not null ? SeqId( ge.Swep.SeqName ) : 0.0 );
-		if ( id == WGetSeqAct ) return R( LuaOps.At( a, 0 ) is LuaEntity ae && ae.Swep is not null ? SeqActivity( ae.Swep, (int)GmcMath.Num( a, 1 ) ) : -1.0 );
-		if ( id == WSeq0 ) return R( 0.0 );
+		if ( id == 639 /*WGetSkin*/ ) return R( LuaOps.At( a, 0 ) is LuaEntity ke2 && ke2.Swep is not null ? (double)ke2.Swep.Skin : 0.0 );
+		if ( id == 636 /*WGetSequence*/ ) return R( LuaOps.At( a, 0 ) is LuaEntity ge && ge.Swep is not null ? SeqId( ge.Swep.SeqName ) : 0.0 );
+		if ( id == 637 /*WGetSeqAct*/ ) return R( LuaOps.At( a, 0 ) is LuaEntity ae && ae.Swep is not null ? SeqActivity( ae.Swep, (int)GmcMath.Num( a, 1 ) ) : -1.0 );
+		if ( id == 633 /*WSeq0*/ ) return R( 0.0 );
 		var s = InstOf( a );
 		// A weapon's client side: the server's run of the same code makes these changes.
 		if ( ( (LuaEntity)a[0] ).Shared is not null )
 		{
-			if ( id == WSetClip1 || id == WSetClip2 || id == WSetNextPrimaryFire || id == WSetNextSecondaryFire || id == WSetNextFire || id == WSetHoldType || id == WEmitSound || id == WSendWeaponAnim )
+			if ( id == 603 /*WSetClip1*/ || id == 604 /*WSetClip2*/ || id == 607 /*WSetNextPrimaryFire*/ || id == 608 /*WSetNextSecondaryFire*/ || id == 625 /*WSetNextFire*/ || id == 613 /*WSetHoldType*/ || id == 615 /*WEmitSound*/ || id == 612 /*WSendWeaponAnim*/ )
 				return LuaOps.Empty;
-			if ( id == WDefaultReload ) return R( LuaOps.Bool( CanReload( s ) ) );
+			if ( id == 611 /*WDefaultReload*/ ) return R( LuaOps.Bool( CanReload( s ) ) );
 		}
 		switch ( id )
 		{
-			case WGetOwner: return R( Owner( s ) );
-			case WClip1: return R( s.Clip1 );
-			case WClip2: return R( s.Clip2 );
-			case WSetClip1: s.Clip1 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
-			case WSetClip2: s.Clip2 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
-			case WGetPrimaryAmmoType: return R( (double)AmmoId( LuaOps.ToStringRaw( Sub( s, "Primary" ).RawGetStr( "Ammo" ) ) ) );
-			case WGetSecondaryAmmoType: return R( (double)AmmoId( LuaOps.ToStringRaw( Sub( s, "Secondary" ).RawGetStr( "Ammo" ) ) ) );
-			case WSetNextPrimaryFire: s.Next1 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
-			case WSetNextSecondaryFire: s.Next2 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
-			case WSetNextFire: s.Next1 = GmcMath.Num( a, 1 ); s.Next2 = s.Next1; return LuaOps.Empty;
-			case WGetNextPrimaryFire: return R( s.Next1 );
-			case WGetNextSecondaryFire: return R( s.Next2 );
-			case WMaxClip1: return R( Field( Sub( s, "Primary" ), "ClipSize", -1 ) );
-			case WMaxClip2: return R( Field( Sub( s, "Secondary" ), "ClipSize", -1 ) );
-			case WGetPrintName: return R( s.Ent.Fields.RawGetStr( "PrintName" ) ?? s.ClassName );
-			case WIsScripted: return R( LuaOps.True );
-			case WIsReloading: return R( LuaOps.Bool( s.Reloading ) );
-			case WGetActivity: return R( (double)s.Activity );
-			case WSetHoldType: s.HoldType = Str( a, 1 ); return LuaOps.Empty;
-			case WGetHoldType: return R( s.HoldType );
-			case WGetWeaponWorldModel: return R( s.Ent.Fields.RawGetStr( "WorldModel" ) ?? "" );
-			case WGetWeaponViewModel: return R( s.Ent.Fields.RawGetStr( "ViewModel" ) ?? "" );
-			case WGetSlot: return R( Field( s.Ent.Fields, "Slot", 0 ) );
-			case WSendWeaponAnim:
+			case 600 /*WGetOwner*/: return R( Owner( s ) );
+			case 601 /*WClip1*/: return R( s.Clip1 );
+			case 602 /*WClip2*/: return R( s.Clip2 );
+			case 603 /*WSetClip1*/: s.Clip1 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
+			case 604 /*WSetClip2*/: s.Clip2 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
+			case 605 /*WGetPrimaryAmmoType*/: return R( (double)AmmoId( LuaOps.ToStringRaw( Sub( s, "Primary" ).RawGetStr( "Ammo" ) ) ) );
+			case 606 /*WGetSecondaryAmmoType*/: return R( (double)AmmoId( LuaOps.ToStringRaw( Sub( s, "Secondary" ).RawGetStr( "Ammo" ) ) ) );
+			case 607 /*WSetNextPrimaryFire*/: s.Next1 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
+			case 608 /*WSetNextSecondaryFire*/: s.Next2 = GmcMath.Num( a, 1 ); return LuaOps.Empty;
+			case 625 /*WSetNextFire*/: s.Next1 = GmcMath.Num( a, 1 ); s.Next2 = s.Next1; return LuaOps.Empty;
+			case 609 /*WGetNextPrimaryFire*/: return R( s.Next1 );
+			case 610 /*WGetNextSecondaryFire*/: return R( s.Next2 );
+			case 616 /*WMaxClip1*/: return R( Field( Sub( s, "Primary" ), "ClipSize", -1 ) );
+			case 617 /*WMaxClip2*/: return R( Field( Sub( s, "Secondary" ), "ClipSize", -1 ) );
+			case 618 /*WGetPrintName*/: return R( s.Ent.Fields.RawGetStr( "PrintName" ) ?? s.ClassName );
+			case 622 /*WIsScripted*/: return R( LuaOps.True );
+			case 628 /*WIsReloading*/: return R( LuaOps.Bool( s.Reloading ) );
+			case 624 /*WGetActivity*/: return R( (double)s.Activity );
+			case 613 /*WSetHoldType*/: s.HoldType = Str( a, 1 ); return LuaOps.Empty;
+			case 614 /*WGetHoldType*/: return R( s.HoldType );
+			case 626 /*WGetWeaponWorldModel*/: return R( s.Ent.Fields.RawGetStr( "WorldModel" ) ?? "" );
+			case 627 /*WGetWeaponViewModel*/: return R( s.Ent.Fields.RawGetStr( "ViewModel" ) ?? "" );
+			case 630 /*WGetSlot*/: return R( Field( s.Ent.Fields, "Slot", 0 ) );
+			case 612 /*WSendWeaponAnim*/:
 				s.Activity = (int)GmcMath.Num( a, 1 );
 				GmcSwep.PlayActivity( s, s.Activity );
 				return R( LuaOps.True );
-			case WDefaultReload:
+			case 611 /*WDefaultReload*/:
 			{
 				if ( !CanReload( s ) ) return R( LuaOps.False );
 				s.Reloading = true;
@@ -542,7 +604,7 @@ public static class GmcWeapons
 				if ( s.Next2 < s.ReloadEnd ) s.Next2 = s.ReloadEnd;
 				return R( LuaOps.True );
 			}
-			case WEmitSound:
+			case 615 /*WEmitSound*/:
 			{
 				if ( s.Swep is not null && s.Swep.IsValid() ) GmcSound.Play( s.Swep.WorldPosition, s.Swep.GameObject, Str( a, 1 ), GmcMath.Num( a, 3, 100 ), GmcMath.Num( a, 4, 1 ) );
 				return LuaOps.Empty;
@@ -563,12 +625,12 @@ public static class GmcWeapons
 	/// <summary>The Lua weapon in a player's hands: it carries messages to that player's machine.</summary>
 	/// <summary>The engine's ActiveWeapon stays set to a weapon that removed itself (a thrown grenade): that is no weapon.</summary>
 	static LuaSwep HeldBy( Player p ) => HeldIn( p.GetComponent<PlayerInventory>() );
-	static LuaSwep HeldIn( PlayerInventory inv ) => inv?.ActiveWeapon is LuaSwep w && w.IsValid() ? w : null;
+	public static LuaSwep HeldIn( PlayerInventory inv ) => inv?.ActiveWeapon is LuaSwep w && w.IsValid() ? w : null;
 
 	static LuaVec V( Vector3 v ) => new LuaVec( v.x, v.y, v.z );
 	static Vector3 V3( LuaVec v ) => new Vector3( (float)v.X, (float)v.Y, (float)v.Z );
 
-	static string InputName( int key )
+	public static string InputName( int key )
 	{
 		if ( key == 1 ) return "attack1";
 		if ( key == 2048 ) return "attack2";
@@ -586,37 +648,48 @@ public static class GmcWeapons
 	}
 
 	/// <summary>Player functions that change something other than what Lua reads: only the server's run of a weapon does those.</summary>
-	static bool Changes( int id ) => id == PGesture || id == PEmit || id == PVmPlay || id == PSetEyeAngles || id == PViewPunch || id == PRemoveAmmo || id == PGiveAmmo || id == PSetAmmo
-		|| id == PGive || id == PStripWeapons || id == PStripWeapon || id == PKill || id == PFireBullets || id == PSelectWeapon;
+	static bool Changes( int id ) => id == 676 /*PGesture*/ || id == 681 /*PEmit*/ || id == 685 /*PVmPlay*/ || id == 674 /*PSetEyeAngles*/ || id == 652 /*PViewPunch*/ || id == 655 /*PRemoveAmmo*/ || id == 656 /*PGiveAmmo*/ || id == 657 /*PSetAmmo*/
+		|| id == 664 /*PGive*/ || id == 665 /*PStripWeapons*/ || id == 683 /*PStripWeapon*/ || id == 686 /*PKill*/ || id == 653 /*PFireBullets*/ || id == 671 /*PSelectWeapon*/;
+
+	/// <summary>What a body gesture (ACT_HL2MP_GESTURE_...) is here: 5 an attack, 7 a reload, 0 nothing we show.</summary>
+	static int Gesture( int act )
+	{
+		if ( !State.ActNames.TryGetValue( act, out var name ) ) return 0;
+		return name.Contains( "RELOAD" ) ? 7 : name.Contains( "ATTACK" ) ? 5 : 0;
+	}
 
 	static object[] PlayerFn( GmcNative f, int id, object[] a )
 	{
-		if ( id == PNoop ) return LuaOps.Empty;
+		if ( id == 672 /*PNoop*/ ) return LuaOps.Empty;
 		if ( State.Client && Changes( id ) ) return LuaOps.Empty;
-		if ( id == PMore ) return MoreFn( f, a );
-		if ( id == PView )
+		if ( id == 699 /*PMore*/ ) return MoreFn( f, a );
+		if ( id == 698 /*PView*/ )
 		{
 			// ply:SetFOV( fov, time ), GetFOV(), DrawViewModel( show ): for as long as the weapon in hand is held.
-			var vs = LuaOps.At( a, 0 ) is LuaEntity pe && pe.Alive && pe.Go.Components.Get<Player>() is { } vp && HeldBy( vp ) is { } vw ? GmcSwep.Inst( vw ) : null;
+			var pgo = LuaOps.At( a, 0 ) is LuaEntity pe && pe.Alive ? pe.Go : null;
+			var vs = pgo is not null && pgo.Components.Get<Player>() is { } vp && HeldBy( vp ) is { } vw ? GmcSwep.Inst( vw ) : null;
 			if ( f.FnName == "GetFOV" ) return R( vs is null ? 75.0 : GmcSight.FovNow( vs ) );
 			if ( vs is null || State.Client ) return LuaOps.Empty;
 			if ( f.FnName == "SetFOV" ) GmcSight.SetFov( vs, GmcMath.Num( a, 1, 0 ), GmcMath.Num( a, 2, 0 ) );
 			else if ( GmcMath.Num( a, 2, 0 ) == 0 ) vs.HideView = !LuaOps.Truthy( LuaOps.At( a, 1 ) );
 			return LuaOps.Empty;
 		}
-		if ( id == PGesture )
+		if ( id == 676 /*PGesture*/ )
 		{
 			// ply:SetAnimation( PLAYER_ATTACK1 = 5 / PLAYER_RELOAD = 7 ), DoAttackEvent(), DoReloadEvent(): what others see the body do.
 			int anim = f.FnName == "SetAnimation" ? (int)GmcMath.Num( a, 1 ) : f.FnName == "DoReloadEvent" ? 7 : 5;
-			var held = LuaOps.At( a, 0 ) is LuaEntity he && he.Alive ? HeldIn( he.Go.Components.Get<PlayerInventory>() ) : null;
+			if ( f.FnName == "DoAnimationEvent" ) anim = Gesture( (int)GmcMath.Num( a, 1 ) );
+			else if ( f.FnName == "AnimRestartGesture" ) anim = Gesture( (int)GmcMath.Num( a, 2 ) );
+			var hgo = LuaOps.At( a, 0 ) is LuaEntity he && he.Alive ? he.Go : null;
+			var held = hgo is null ? null : HeldIn( hgo.Components.Get<PlayerInventory>() );
 			var hs = held is null ? null : GmcSwep.Inst( held );
 			if ( hs is not null && ( anim == 5 || anim == 7 ) ) GmcSwep.Body( hs, anim == 7 ? "b_reload" : "b_attack" );
 			return LuaOps.Empty;
 		}
-		if ( id == PFalse ) return R( LuaOps.False );
-		if ( id == PTrue ) return R( LuaOps.True );
-		if ( id == PZero ) return R( f.FnName == "GetWalkSpeed" ? 200.0 : f.FnName == "GetRunSpeed" ? 400.0 : f.FnName == "GetJumpPower" ? 200.0 : 0.0 );
-		if ( id == PDuration )
+		if ( id == 677 /*PFalse*/ ) return R( LuaOps.False );
+		if ( id == 679 /*PTrue*/ ) return R( LuaOps.True );
+		if ( id == 678 /*PZero*/ ) return R( Pace( f.FnName ) );
+		if ( id == 682 /*PDuration*/ )
 		{
 			// SequenceDuration( id ): that sequence's length; without one, the last sequence asked for.
 			var di = VmInst( a );
@@ -625,34 +698,36 @@ public static class GmcWeapons
 			if ( ds >= 1 && ds <= State.SeqNames.Count ) return R( ClipLength( di, State.SeqNames[ds - 1] ) ?? di.SeqDuration );
 			return R( di.SeqDuration );
 		}
-		if ( id == PVmValid ) { var vi = VmInst( a ); return R( LuaOps.Bool( vi is not null && ( GmcSwep.RemoteHeld( vi ) || vi.Vm is not null && vi.Vm.IsValid() ) ) ); }
-		if ( id == PVmSetSkin ) { var ki = VmInst( a ); if ( ki is not null ) { ki.VmSkin = (int)GmcMath.Num( a, 1 ); } return LuaOps.Empty; }
-		if ( id == PVmGetSkin ) { var ki2 = VmInst( a ); return R( ki2 is null ? 0.0 : (double)ki2.VmSkin ); }
-		if ( id == PVmGetModel ) { var mi = VmInst( a ); return R( mi is null ? "" : LuaOps.ToStringRaw( mi.Ent.Fields.RawGetStr( "ViewModel" ) ) ); }
-		if ( id == PVmGetMaterial ) return R( "" );
-		if ( id == PVmGetSeq ) { var gi = VmInst( a ); return R( gi is null ? 0.0 : SeqId( gi.SeqName ) ); }
-		if ( id == PVmSeqAct ) { var ai = VmInst( a ); return R( ai is null ? -1.0 : SeqActivity( ai, (int)GmcMath.Num( a, 1 ) ) ); }
-		if ( id == PUniqueID ) return R( LuaOps.At( a, 0 ) is LuaEntity ue ? (double)ue.Index : 0.0 );
-		if ( id == PEmit ) { if ( LuaOps.At( a, 0 ) is LuaEntity ee && ee.Alive ) GmcSound.Play( ee.Go.WorldPosition, ee.Go, Str( a, 1 ), GmcMath.Num( a, 3, 100 ), GmcMath.Num( a, 4, 1 ) ); return LuaOps.Empty; }
-		if ( id == PVmLookup )
+		if ( id == 689 /*PVmValid*/ ) { var vi = VmInst( a ); return R( LuaOps.Bool( vi is not null && ( GmcSwep.RemoteHeld( vi ) || vi.Vm is not null && vi.Vm.IsValid() ) ) ); }
+		if ( id == 690 /*PVmSetSkin*/ ) { var ki = VmInst( a ); if ( ki is not null ) { ki.VmSkin = (int)GmcMath.Num( a, 1 ); } return LuaOps.Empty; }
+		if ( id == 691 /*PVmGetSkin*/ ) { var ki2 = VmInst( a ); return R( ki2 is null ? 0.0 : (double)ki2.VmSkin ); }
+		if ( id == 692 /*PVmGetModel*/ ) { var mi = VmInst( a ); return R( mi is null ? "" : LuaOps.ToStringRaw( mi.Ent.Fields.RawGetStr( "ViewModel" ) ) ); }
+		if ( id == 693 /*PVmGetMaterial*/ ) return R( "" );
+		if ( id == 687 /*PVmGetSeq*/ ) { var gi = VmInst( a ); return R( gi is null ? 0.0 : SeqId( gi.SeqName ) ); }
+		if ( id == 688 /*PVmSeqAct*/ ) { var ai = VmInst( a ); return R( ai is null ? -1.0 : SeqActivity( ai, (int)GmcMath.Num( a, 1 ) ) ); }
+		if ( id == 680 /*PUniqueID*/ ) return R( LuaOps.At( a, 0 ) is LuaEntity ue ? (double)ue.Index : 0.0 );
+		if ( id == 681 /*PEmit*/ ) { if ( LuaOps.At( a, 0 ) is LuaEntity ee && ee.Alive ) GmcSound.Play( ee.Go.WorldPosition, ee.Go, Str( a, 1 ), GmcMath.Num( a, 3, 100 ), GmcMath.Num( a, 4, 1 ) ); return LuaOps.Empty; }
+		if ( id == 684 /*PVmLookup*/ )
 		{
 			// Sequence ids are our own: the mounted model plays clips by name. -1 when the model has no such sequence.
 			var sn = Str( a, 1 );
 			var li = VmInst( a );
 			var known = li?.Ent is null ? null : GmcSound.VmActs( GmcSwep.VmKey( li ) );
-			if ( known is not null && known.Complete && !known.Durations.ContainsKey( sn.ToLowerInvariant() ) ) return R( -1.0 );
-			return new object[] { SeqId( sn ), li is null ? 1.0 : ClipLength( li, sn ) ?? 1.0 };
+			double? length = li is null ? 1.0 : ClipLength( li, sn );
+			if ( length is null && ( known is not null && known.Complete || GmcModels.Skel( GmcSwep.VmKey( li ) ) is { } sk && sk.Clips.Count > 0 ) ) return R( -1.0 );
+			return new object[] { SeqId( sn ), length ?? 1.0 };
 		}
-		if ( id == PVmPose || id == PVmAttachment )
+		if ( id == 695 /*PVmPose*/ || id == 696 /*PVmAttachment*/ )
 		{
 			// Where the view model is; while none is showing, the player's eyes.
 			var ve = LuaOps.At( a, 0 ) as LuaEntity;
 			if ( ve is null ) throw new LuaError( "bad argument #1 (Entity expected)" );
-			if ( id == PVmAttachment && ve.Alive ) return R( GmcPhys.AttachmentAt( ve, (int)GmcMath.Num( a, 1, 0 ) ) );
+			if ( id == 696 /*PVmAttachment*/ && GmcModels.State.Drawing && VmInst( a ) is { } di2 ) return R( GmcModels.AttachmentAt( GmcModels.ViewOf( di2 ), (int)GmcMath.Num( a, 1, 0 ) ) );
+			if ( id == 696 /*PVmAttachment*/ && ve.Alive ) return R( GmcPhys.AttachmentAt( ve, (int)GmcMath.Num( a, 1, 0 ) ) );
 			if ( !ve.Alive && ( ve.VmOwner is null || !ve.VmOwner.Alive ) ) throw new LuaError( "Tried to use a NULL entity!" );
-			var pose = ve.Alive ? ve.Go.WorldTransform : ve.VmOwner.Go.Components.Get<Player>()?.EyeTransform ?? ve.VmOwner.Go.WorldTransform;
-			var pa = pose.Rotation.Angles();
-			if ( id == PVmAttachment )
+			var pose = GmcModels.State.Drawing ? GmcModels.State.View : ve.Alive ? ve.Go.WorldTransform : ve.VmOwner.Go.Components.Get<Player>()?.EyeTransform ?? ve.VmOwner.Go.WorldTransform;
+			var pa = GmcCalls.Euler( pose.Rotation );
+			if ( id == 696 /*PVmAttachment*/ )
 			{
 				var at = new LuaTable();
 				at.RawSet( "Pos", V( pose.Position ) ); at.RawSet( "Ang", new LuaAng( pa.pitch, pa.yaw, pa.roll ) ); at.RawSet( "Bone", 0.0 );
@@ -664,55 +739,50 @@ public static class GmcWeapons
 			if ( f.FnName == "GetUp" ) return R( V( pose.Rotation.Up ) );
 			return R( new LuaAng( pa.pitch, pa.yaw, pa.roll ) );
 		}
-		if ( id == PVmCycle )
+		if ( id == 697 /*PVmCycle*/ )
 		{
 			var ci = VmInst( a );
-			return R( ci is null || ci.SeqDuration <= 0 ? 0.0 : Math.Min( 1.0, Math.Max( 0.0, ( Now() - ci.SeqStart ) / ci.SeqDuration ) ) );
+			return R( ci is null ? 0.0 : GmcSwep.Cycle( ci ) );
 		}
-		if ( id == PVmPlay )
+		if ( id == 685 /*PVmPlay*/ )
 		{
 			int seq = (int)GmcMath.Num( a, 1 );
 			if ( seq < 1 || seq > State.SeqNames.Count ) return LuaOps.Empty;
 			var vinst = VmInst( a );
 			if ( vinst?.Ent is null ) return LuaOps.Empty;
 			var clip = State.SeqNames[seq - 1];
-			vinst.SeqName = clip.ToLowerInvariant();
-			var sacts = GmcSound.VmActs( GmcSwep.VmKey( vinst ) );
-			vinst.SeqDuration = sacts is not null && sacts.Durations.TryGetValue( vinst.SeqName, out var sd ) ? sd : 1;
-			vinst.SeqStart = Now();
-			vinst.ByName = true;
-			GmcSwep.PlayView( vinst, clip, null );
+			GmcSwep.PlaySequence( vinst, clip );
 			return LuaOps.Empty;
 		}
 		var self = LuaOps.At( a, 0 ) as LuaEntity;
 		var p = self is not null && self.Alive ? self.Go.Components.Get<Player>() : null;
 		switch ( id )
 		{
-			case PStub:
+			case 663 /*PStub*/:
 			{
 				var api = GmcApi.State.For( f.Env );
 				if ( api.Warned.Add( "Player:" + f.FnName ) ) api.Unsupported.Add( "Player:" + f.FnName );
 				return LuaOps.Empty;
 			}
-			case PGetShootPos: return R( p is null ? V( self.Go.WorldPosition ) : V( p.EyeTransform.Position ) );
-			case PGetAimVector: return R( p is null ? V( self.Go.WorldRotation.Forward ) : V( p.EyeTransform.Forward ) );
-			case PEyeAngles:
+			case 650 /*PGetShootPos*/: return R( p is null ? V( self.Go.WorldPosition ) : V( p.EyeTransform.Position ) );
+			case 651 /*PGetAimVector*/: return R( p is null ? V( self.Go.WorldRotation.Forward ) : V( p.EyeTransform.Forward ) );
+			case 673 /*PEyeAngles*/:
 			{
 				var r = p is null ? self.Go.WorldRotation : p.EyeTransform.Rotation;
 				var an = r.Angles();
 				return R( new LuaAng( an.pitch, an.yaw, an.roll ) );
 			}
-			case PSetEyeAngles:
+			case 674 /*PSetEyeAngles*/:
 			{
 				// Recoil, mostly. A guest is sent the turn, not the angles: they have moved on since the host last heard.
 				if ( p is null || p.Controller is null || !p.Controller.IsValid() ) return LuaOps.Empty;
 				var to = GmcMath.Ang( a, 1 );
 				if ( !p.IsProxy ) { p.Controller.EyeAngles = new Angles( (float)to.P, (float)to.Y, 0f ); return LuaOps.Empty; }
-				var was = p.EyeTransform.Rotation.Angles();
+				var was = GmcCalls.Euler( p.EyeTransform.Rotation );
 				if ( HeldBy( p ) is { } ew ) ew.NetTurn( new Angles( (float)to.P - was.pitch, MathX.DeltaDegrees( was.yaw, (float)to.Y ), 0f ) );
 				return LuaOps.Empty;
 			}
-			case PViewPunch:
+			case 652 /*PViewPunch*/:
 			{
 				if ( p is null ) return LuaOps.Empty;
 				var by = GmcMath.Ang( a, 1 );
@@ -723,34 +793,34 @@ public static class GmcWeapons
 				else if ( HeldBy( p ) is { } pw ) pw.NetPunch( kick );
 				return LuaOps.Empty;
 			}
-			case PGetAmmoCount: return R( Reserve( self?.Go, AmmoIdOf( LuaOps.At( a, 1 ) ) ) );
-			case PRemoveAmmo:
+			case 654 /*PGetAmmoCount*/: return R( Reserve( self?.Go, AmmoIdOf( LuaOps.At( a, 1 ) ) ) );
+			case 655 /*PRemoveAmmo*/:
 			{
 				int aid = AmmoIdOf( LuaOps.At( a, 2 ) );
 				SetReserve( self.Go, aid, Reserve( self.Go, aid ) - GmcMath.Num( a, 1 ) );
 				return LuaOps.Empty;
 			}
-			case PGiveAmmo:
+			case 656 /*PGiveAmmo*/:
 			{
 				int aid = AmmoIdOf( LuaOps.At( a, 2 ) );
 				double n = GmcMath.Num( a, 1 );
 				SetReserve( self.Go, aid, Reserve( self.Go, aid ) + n );
 				return R( n );
 			}
-			case PSetAmmo: SetReserve( self.Go, AmmoIdOf( LuaOps.At( a, 2 ) ), GmcMath.Num( a, 1 ) ); return LuaOps.Empty;
-			case PGetActiveWeapon:
+			case 657 /*PSetAmmo*/: SetReserve( self.Go, AmmoIdOf( LuaOps.At( a, 2 ) ), GmcMath.Num( a, 1 ) ); return LuaOps.Empty;
+			case 658 /*PGetActiveWeapon*/:
 			{
 				var inv = p?.GetComponent<PlayerInventory>();
 				var w = HeldIn( inv );
 				if ( State.Client && w is not null && State.Insts.TryGetValue( w.GameObject.Id, out var ws ) && ws.Client is not null ) return R( ws.Client );
 				return R( w is not null && w.IsValid() ? (object)GmcWorld.Wrap( w.GameObject ) : GmcWorld.State.Null );
 			}
-			case PKeyDown: { var n = InputName( (int)GmcMath.Num( a, 1 ) ); return R( LuaOps.Bool( n is not null && ( GmcInput.Down( p, n ) || ( State.ForceAttack1 && n == "attack1" ) || ( State.ForceAttack2 && n == "attack2" ) ) ) ); }
-			case PKeyPressed: { var n = InputName( (int)GmcMath.Num( a, 1 ) ); return R( LuaOps.Bool( n is not null && GmcInput.Pressed( p, n ) ) ); }
-			case PKeyReleased: { var n = InputName( (int)GmcMath.Num( a, 1 ) ); return R( LuaOps.Bool( n is not null && GmcInput.Released( p, n ) ) ); }
-			case PSprinting: return R( LuaOps.Bool( GmcInput.Down( p, "Run" ) ) );
-			case PCrouching: return R( LuaOps.Bool( GmcInput.Down( p, "Duck" ) ) );
-			case PGetEyeTrace:
+			case 659 /*PKeyDown*/: { var n = InputName( (int)GmcMath.Num( a, 1 ) ); return R( LuaOps.Bool( n is not null && ( GmcInput.Down( p, n ) || ( State.ForceAttack1 && n == "attack1" ) || ( State.ForceAttack2 && n == "attack2" ) ) ) ); }
+			case 660 /*PKeyPressed*/: { var n = InputName( (int)GmcMath.Num( a, 1 ) ); return R( LuaOps.Bool( n is not null && GmcInput.Pressed( p, n ) ) ); }
+			case 661 /*PKeyReleased*/: { var n = InputName( (int)GmcMath.Num( a, 1 ) ); return R( LuaOps.Bool( n is not null && GmcInput.Released( p, n ) ) ); }
+			case 694 /*PSprinting*/: return R( LuaOps.Bool( GmcInput.Down( p, "Run" ) ) );
+			case 666 /*PCrouching*/: return R( LuaOps.Bool( GmcInput.Down( p, "Duck" ) ) );
+			case 662 /*PGetEyeTrace*/:
 			{
 				var args = new LuaTable();
 				var o = p is null ? self.Go.WorldPosition : p.EyeTransform.Position;
@@ -760,13 +830,13 @@ public static class GmcWeapons
 				args.RawSet( "filter", self );
 				return GmcWorld.Trace( f, args );
 			}
-			case PKill:
+			case 686 /*PKill*/:
 				// Sandbox's own "kill" command: unlimited damage from the player itself.
 				// A running test holds it off, so weapons that kill their owner can be tested too.
-				if ( p is not null && Math.Abs( Time.Now - State.KillHeldAt ) >= 1 ) p.OnDamage( new DamageInfo( float.MaxValue, p.GameObject, null ) );
+				if ( p is not null && Math.Abs( Time.Now - State.KillHeldAt ) >= 1 ) p.OnDamage( new DamageInfo( GmcK.MaxFloat, p.GameObject, null ) );
 				return LuaOps.Empty;
-			case PGetViewModel: return R( self is null || !self.Alive ? GmcWorld.State.Null : ViewModelOf( f.Env, self, GmcMath.Num( a, 1, 0 ) > 0 ? 1 : 0 ) );
-			case PGetWeapons:
+			case 667 /*PGetViewModel*/: return R( self is null || !self.Alive ? GmcWorld.State.Null : ViewModelOf( f.Env, self, GmcMath.Num( a, 1, 0 ) > 0 ? 1 : 0 ) );
+			case 668 /*PGetWeapons*/:
 			{
 				var t = new LuaTable();
 				var inv = p?.GetComponent<PlayerInventory>();
@@ -775,24 +845,24 @@ public static class GmcWeapons
 					foreach ( var w in inv.Weapons ) t.RawSet( ++n, GmcWorld.Wrap( w.GameObject ) );
 				return R( t );
 			}
-			case PGetWeaponCount: { var inv = p?.GetComponent<PlayerInventory>(); double n = 0; if ( inv is not null ) foreach ( var w in inv.Weapons ) n++; return R( n ); }
-			case PHasWeapon: case PGetWeapon:
+			case 675 /*PGetWeaponCount*/: { var inv = p?.GetComponent<PlayerInventory>(); double n = 0; if ( inv is not null ) foreach ( var w in inv.Weapons ) n++; return R( n ); }
+			case 669 /*PHasWeapon*/: case 670 /*PGetWeapon*/:
 			{
 				var inv = p?.GetComponent<PlayerInventory>();
 				var cls = Str( a, 1 );
 				if ( inv is not null )
 					foreach ( var w in inv.Weapons )
 						if ( w is LuaSwep ls && GmcWeapons.State.Insts.TryGetValue( ls.GameObject.Id, out var si ) && si.ClassName == cls )
-							return R( id == PHasWeapon ? (object)LuaOps.True : GmcWorld.Wrap( w.GameObject ) );
-				return R( id == PHasWeapon ? (object)LuaOps.False : GmcWorld.State.Null );
+							return R( id == 669 /*PHasWeapon*/ ? (object)LuaOps.True : GmcWorld.Wrap( w.GameObject ) );
+				return R( id == 669 /*PHasWeapon*/ ? (object)LuaOps.False : GmcWorld.State.Null );
 			}
-			case PGive:
+			case 664 /*PGive*/:
 			{
 				GmcSwep.Give( p, Str( a, 1 ) );
 				return R( GmcWorld.State.Null );
 			}
-			case PSelectWeapon: return LuaOps.Empty;
-			case PStripWeapons:
+			case 671 /*PSelectWeapon*/: return LuaOps.Empty;
+			case 665 /*PStripWeapons*/:
 			{
 				var inv = p?.GetComponent<PlayerInventory>();
 				if ( inv is not null )
@@ -800,7 +870,7 @@ public static class GmcWeapons
 						if ( w is LuaSwep ) inv.Remove( w );
 				return LuaOps.Empty;
 			}
-			case PStripWeapon:
+			case 683 /*PStripWeapon*/:
 			{
 				// ply:StripWeapon( class ): only that weapon.
 				var cls = LuaOps.ToStringRaw( LuaOps.At( a, 1 ) );
@@ -810,7 +880,7 @@ public static class GmcWeapons
 						if ( w is LuaSwep ls && ls.LuaClass == cls ) { inv.Remove( w ); break; }
 				return LuaOps.Empty;
 			}
-			case PFireBullets:
+			case 653 /*PFireBullets*/:
 			{
 				FireBullets( f, self, LuaOps.At( a, 1 ) as LuaTable, null );
 				return LuaOps.Empty;
@@ -846,6 +916,7 @@ public static class GmcWeapons
 		F( t, env, "IsValid", PVmValid ); F( t, env, "SetSkin", PVmSetSkin ); F( t, env, "GetSkin", PVmGetSkin );
 		F( t, env, "SetBodygroup", PMore ); F( t, env, "GetBodygroup", PMore );
 		F( t, env, "GetModel", PVmGetModel ); F( t, env, "GetMaterial", PVmGetMaterial );
+		GmcModels.ViewMethods( t, env );
 		made[owner.Go] = vm;
 		return vm;
 	}
@@ -878,11 +949,10 @@ public static class GmcWeapons
 		{
 			var s = VmInst( a );
 			int group = (int)GmcMath.Num( a, 1, 0 );
-			if ( s is null || group < 0 || group > 7 ) return f.FnName == "GetBodygroup" ? R( 0.0 ) : LuaOps.Empty;
-			int shift = group * 8;
-			if ( f.FnName == "GetBodygroup" ) return R( (double)Math.Max( 0L, ( ( s.VmBody >> shift ) & 255L ) - 1L ) );
-			int value = (int)GmcMath.Num( a, 2, 0 );
-			if ( value >= 0 && value < 255 ) s.VmBody = ( s.VmBody & ~( 255L << shift ) ) | ( (long)( value + 1 ) << shift );
+			if ( s is null || group < 0 || group > 15 ) return f.FnName == "GetBodygroup" ? R( 0.0 ) : LuaOps.Empty;
+			int shift = ( group & 7 ) * 8;
+			if ( f.FnName == "GetBodygroup" ) return R( (double)Math.Max( 0L, ( ( ( group < 8 ? s.VmBody : s.VmBody2 ) >> shift ) & 255L ) - 1L ) );
+			SetVmGroup( s, group, (int)GmcMath.Num( a, 2, 0 ) );
 			return LuaOps.Empty;
 		}
 		if ( LuaOps.At( a, 0 ) is not LuaEntity e || !e.Alive ) return R( new LuaAng( 0, 0, 0 ) );
@@ -898,16 +968,16 @@ public static class GmcWeapons
 	}
 
 	/// <summary>Source keeps a group as it was when asked for a choice the model doesn't have.</summary>
-	public static void ApplyBody( ModelRenderer r, long body )
+	public static void ApplyBody( ModelRenderer r, long body, int first = 0 )
 	{
 		if ( r is null || r.Model is null ) return;
 		for ( int g = 0; g < 8; g++ )
 		{
 			int value = (int)( ( body >> ( g * 8 ) ) & 255L ) - 1;
-			if ( value < 0 || g >= r.Model.BodyGroupCount ) continue;
+			if ( value < 0 || first + g >= r.Model.BodyGroupCount ) continue;
 			var was = r.BodyGroups;
-			r.SetBodyGroup( g, value );
-			if ( r.GetBodyGroup( g ) != value ) r.BodyGroups = was;
+			r.SetBodyGroup( first + g, value );
+			if ( r.GetBodyGroup( first + g ) != value ) r.BodyGroups = was;
 		}
 	}
 
@@ -942,6 +1012,48 @@ public static class GmcWeapons
 	/// <summary>ent:FireBullets( { Num, Src, Dir, Spread, Damage, Force, Distance, Callback, ... } ).</summary>
 	public static void FireBullets( GmcNative f, LuaEntity shooter, LuaTable t, GmcSwepInst swep )
 	{
+		if ( t is null ) return;
+		// Bullets that go through things fire the next one from their callback. Each costs a dozen script calls and Breen
+		// stops at 128, with an error nothing can catch: the third level waits until the first bullet is done.
+		if ( State.BulletAt != GmcApi.State.Now ) { State.BulletAt = GmcApi.State.Now; State.BulletDepth = 0; State.LaterBullets.Clear(); }
+		if ( State.BulletDepth >= 3 )
+		{
+			if ( State.LaterBullets.Count < 256 ) State.LaterBullets.Add( new GmcBullet { Fn = f, Shooter = shooter, Table = Shallow( t ), Swep = swep } );
+			return;
+		}
+		State.BulletDepth++;
+		try { FireNow( f, shooter, t, swep ); }
+		finally { State.BulletDepth--; }
+		if ( State.BulletDepth > 0 ) return;
+		int done = 0;
+		while ( done < State.LaterBullets.Count )
+		{
+			var b = State.LaterBullets[done];
+			done++;
+			FireLater( b );
+		}
+		State.LaterBullets.Clear();
+	}
+
+	/// <summary>Runs a bullet that waited; what it fires in turn joins the same list.</summary>
+	static void FireLater( GmcBullet b )
+	{
+		State.BulletDepth = 3;
+		try { FireNow( b.Fn, b.Shooter, b.Table, b.Swep ); }
+		finally { State.BulletDepth = 0; }
+	}
+
+	/// <summary>The caller may change its table before the bullet runs.</summary>
+	static LuaTable Shallow( LuaTable t )
+	{
+		var copy = new LuaTable();
+		int pos = -1;
+		while ( ( pos = t.NextPosition( pos ) ) >= 0 ) copy.RawSet( t.KeyAt( pos ), t.ValueAt( pos ) );
+		return copy;
+	}
+
+	static void FireNow( GmcNative f, LuaEntity shooter, LuaTable t, GmcSwepInst swep )
+	{
 		if ( t is null || shooter is null || !shooter.Alive ) return;
 		var scene = Game.ActiveScene;
 		if ( scene is null ) return;
@@ -969,8 +1081,10 @@ public static class GmcWeapons
 			float rx = (float)( Game.Random.Float( -1f, 1f ) * spread.X );
 			float ry = (float)( Game.Random.Float( -1f, 1f ) * spread.Y );
 			var d = ( baseDir + rot.Right * rx + rot.Up * ry ).Normal;
-			var tr = scene.Trace.Ray( V3( src ), V3( src ) + d * (float)dist ).IgnoreGameObjectHierarchy( shooter.Go )
-				.WithCollisionRules( "bullet" ).WithoutTags( "playercontroller", "trigger", "playerclip" ).UseHitboxes();
+			var tr = GmcCalls.Ray( V3( src ), V3( src ) + d * (float)dist ).IgnoreGameObjectHierarchy( shooter.Go );
+			tr = tr.WithCollisionRules( "bullet" );
+			tr = tr.WithoutTags( "playercontroller", "trigger", "playerclip" );
+			tr = tr.UseHitboxes();
 			if ( ignore is not null && ignore.Alive ) tr = tr.IgnoreGameObjectHierarchy( ignore.Go );
 			var r = tr.Run();
 			bool doDamage = true, doEffects = true;
@@ -1012,13 +1126,27 @@ public static class GmcWeapons
 		else if ( weapon is not null ) weapon.LuaFlash();
 	}
 
+	/// <summary>The player's speeds and sizes in GMod's own Sandbox. Addons divide by some of them.</summary>
+	static double Pace( string name )
+	{
+		switch ( name )
+		{
+			case "GetWalkSpeed": case "GetMaxSpeed": case "GetJumpPower": return 200;
+			case "GetRunSpeed": return 400;
+			case "GetSlowWalkSpeed": return 100;
+			case "GetCrouchedWalkSpeed": case "GetDuckSpeed": case "GetUnDuckSpeed": return 0.3;
+			case "GetStepSize": return 18;
+			default: return 0;
+		}
+	}
+
 	public static LuaTable TraceTable( SceneTraceResult r, Vector3 start )
 	{
 		var res = new LuaTable();
 		res.RawSet( "StartPos", V( start ) );
 		res.RawSet( "Hit", LuaOps.Bool( r.Hit ) );
 		res.RawSet( "Fraction", (double)r.Fraction );
-		res.RawSet( "HitPos", V( r.HitPosition ) );
+		res.RawSet( "HitPos", V( r.Hit ? r.HitPosition : r.EndPosition ) );
 		res.RawSet( "HitNormal", V( r.Normal ) );
 		res.RawSet( "Normal", V( ( r.EndPosition - start ).Normal ) );
 		res.RawSet( "EndPos", V( r.EndPosition ) );

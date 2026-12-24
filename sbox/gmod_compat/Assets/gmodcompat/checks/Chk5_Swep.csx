@@ -60,6 +60,7 @@ public static class GmcSwepCheck
 			double clip = inst.Clip1;
 			GmcWeapons.CallSwep( inst, "PrimaryAttack", null );
 			GmcWeapons.CallSwep( inst, "SecondaryAttack", null );
+			GmcClient.Call( inst, "Reload" );
 			GmcWeapons.CallSwep( inst, "Reload", null );
 			GmcWeapons.CallSwep( inst, "Think", null );
 			if ( inst.Clip1 != clip || inst.Next1 > GmcApi.State.Now ) fired++;
@@ -119,6 +120,7 @@ public static class GmcSwepCheck
 		lines.Add( "deployed=" + inst.Deployed );
 		GmcWeapons.CallSwep( inst, "PrimaryAttack", null );
 		lines.Add( "after attack: clip1=" + inst.Clip1 + " next1=" + Math.Round( inst.Next1 - GmcApi.State.Now, 3 ) + "s" );
+		GmcClient.Call( inst, "Reload" );
 		GmcWeapons.CallSwep( inst, "Reload", null );
 		lines.Add( "reloading=" + inst.Reloading );
 		lines.Add( "errors=" + inst.Errors );
@@ -297,7 +299,7 @@ public sealed class GmcFireTester : Component
 		if ( inst is null ) { r.Results.Add( r.Pending + " [the weapon removed itself after use]" ); r.Phase = 0; return; }
 		if ( inst.Vm is not null && inst.Vm.IsValid() )
 		{
-			var cur = "" + TypeLibrary.GetPropertyValue( inst.Vm, "Current" );
+			var cur = GmcVmTester.Showing( inst );
 			if ( cur != "" && !r.Seen.Contains( cur ) && r.Seen.Count < 30 ) r.Seen.Add( cur );
 		}
 		if ( r.Phase == 3 )
@@ -341,6 +343,7 @@ public sealed class GmcFireTester : Component
 			}
 			r.Pending = ( inst.ClassName + ": active=" + active + " deployed=" + inst.Deployed + " calls=" + calls + " clip " + r.ClipAt + "->" + inst.Clip1 + " errs=" + errs + " vm=" + ( inst.Vm is not null ? "anim" : inst.FirstPerson is not null ? "worldmodel" : "none" ) + ( first != "" ? " | " + first : "" ) );
 			r.ErrorsAt = GmcState.Box.Errors.Count;
+			GmcClient.Call( inst, "Reload" );
 			GmcWeapons.CallSwep( inst, "Reload", null );
 			r.T0 = now; r.Phase = 3;
 		}
@@ -367,6 +370,7 @@ public static class GmcProbe
 		if ( w is null ) return "no lua weapon active";
 		var inst = GmcSwep.Inst( w );
 		int before = GmcState.Box.Errors.Count;
+		GmcClient.Call( inst, "Reload" );
 		GmcWeapons.CallSwep( inst, "Reload", null );
 		string errs = "";
 		for ( int i = before; i < GmcState.Box.Errors.Count; i++ ) errs += "\nERR " + GmcState.Box.Errors[i];
@@ -815,10 +819,18 @@ public sealed class GmcVmTester : Component
 		}
 	}
 
+	/// <summary>The clip on the view model: our own graph's (a sequence without an activity), else the mount's.</summary>
+	public static string Showing( GmcSwepInst inst )
+	{
+		var look = GmcLooks.Of( inst.Swep );
+		if ( look.GraphShown is not null ) return look.GraphShown;
+		return "" + TypeLibrary.GetPropertyValue( inst.Vm, "Current" );
+	}
+
 	static void Watch( GmcVmRun r, GmcSwepInst inst, Source1.ViewModel vm, double now )
 	{
 		var body = vm.Renderer as SkinnedModelRenderer;
-		var cur = "" + TypeLibrary.GetPropertyValue( vm, "Current" );
+		var cur = Showing( inst );
 		if ( cur == "" || body is null ) return;
 		var clip = r.Clips.Count > 0 ? r.Clips[r.Clips.Count - 1] : null;
 		if ( clip is null || clip.Name != cur )

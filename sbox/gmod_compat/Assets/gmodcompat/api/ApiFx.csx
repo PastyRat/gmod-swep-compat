@@ -114,7 +114,8 @@ public static class GmcEngine
 	{
 		if ( LuaOps.At( a, 0 ) is not LuaEntity e || LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ) is not { } key ) return;
 		var value = LuaOps.ToStringRaw( LuaOps.At( a, 2 ) );
-		e.Fields.RawSet( "_kv_" + key.ToLowerInvariant(), value );
+		var fields = e.Fields;
+		fields.RawSet( "_kv_" + key.ToLowerInvariant(), value );
 		if ( e.Scripted is not null ) GmcEnts.Call( e.Scripted, "KeyValue", key, value );
 	}
 
@@ -166,7 +167,7 @@ public static class GmcEngine
 		if ( ( flags & 16 ) == 0 )      // SF_FIRE_DONT_DROP
 		{
 			var at = e.Go.WorldPosition + Vector3.Up * 16f;
-			var tr = Game.ActiveScene.Trace.Ray( at, at + Vector3.Down * 1024f ).WithTag( "world" ).Run();
+			var tr = GmcCalls.WorldHit( at, at + Vector3.Down * 1024f );
 			if ( tr.Hit ) e.Go.WorldPosition = tr.HitPosition;
 		}
 		double fuel = Key( e, "health", 0 );
@@ -229,7 +230,7 @@ public static class GmcEngine
 		if ( State.EffectErrors.TryGetValue( name, out var bad ) && bad >= 3 ) return true;
 		State.EffectsRun++;
 		var go = new GameObject( true, name );
-		go.NetworkMode = NetworkMode.Never;
+		go.NetworkMode = GmcK.NoNet;
 		if ( data.RawGetStr( "\u0001Origin" ) is LuaVec at ) go.WorldPosition = V3( at );
 		var e = GmcWorld.Wrap( go );
 		e.ClassName = "class CLuaEffect";
@@ -284,7 +285,7 @@ public static class GmcEngine
 		{
 			if ( State.Particles.Count >= 300 ) { State.Particles[0].Go.Destroy(); State.Particles.RemoveAt( 0 ); }
 			p.Go = new GameObject( true, "gmod_particle" );
-			p.Go.NetworkMode = NetworkMode.Never;
+			p.Go.NetworkMode = GmcK.NoNet;
 			p.Go.WorldPosition = V3( at );
 			p.Sprite = p.Go.Components.Create<SpriteRenderer>();
 			p.Sprite.Sprite = sprite;
@@ -313,7 +314,8 @@ public static class GmcEngine
 	static object[] Particle( GmcNative f, object[] a )
 	{
 		if ( ( LuaOps.At( a, 0 ) as LuaTable )?.RawGetStr( "\u0001particle" ) is not GmcParticle p ) return LuaOps.Empty;
-		bool shown = p.Go is not null && p.Go.IsValid();
+		var pgo = p.Go;
+		bool shown = pgo is not null && pgo.IsValid();
 		switch ( f.FnName )
 		{
 			case "SetVelocity": p.Vel = V3( GmcMath.Vec( a, 1 ) ); return LuaOps.Empty;
@@ -355,7 +357,7 @@ public static class GmcEngine
 			var to = from + p.Vel * dt;
 			if ( p.Collide )
 			{
-				var tr = Game.ActiveScene.Trace.Ray( from, to ).WithTag( "world" ).Run();
+				var tr = GmcCalls.WorldHit( from, to );
 				if ( tr.Hit ) { to = tr.HitPosition + tr.Normal; p.Vel = Vector3.Reflect( p.Vel, tr.Normal ) * (float)p.Bounce; }
 			}
 			p.Go.WorldPosition = to;
@@ -363,8 +365,8 @@ public static class GmcEngine
 		// A Source particle's size is from its middle to its edge.
 		float size = (float)( p.StartSize + ( p.EndSize - p.StartSize ) * t ) * 2f;
 		p.Sprite.Size = new Vector2( size, size );
-		p.Sprite.Color = p.Color.WithAlpha( (float)Math.Clamp( ( p.StartAlpha + ( p.EndAlpha - p.StartAlpha ) * t ) / 255, 0, 1 ) );
-		if ( p.Roll != 0 || p.RollDelta != 0 ) p.Go.WorldRotation = Rotation.FromRoll( (float)( ( p.Roll + p.RollDelta * ( GmcApi.State.Now - p.Born ) ) * 180 / Math.PI ) );
+		p.Sprite.Color = GmcCalls.Faded( p.Color, (float)Math.Clamp( ( p.StartAlpha + ( p.EndAlpha - p.StartAlpha ) * t ) / 255, 0, 1 ) );
+		if ( p.Roll != 0 || p.RollDelta != 0 ) p.Go.WorldRotation = Rotation.FromRoll( (float)( ( p.Roll + p.RollDelta * ( GmcApi.State.Now - p.Born ) ) * 180 / GmcK.Pi ) );
 		return true;
 	}
 

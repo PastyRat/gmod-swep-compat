@@ -57,6 +57,7 @@ public static class GmcSound
 		F( snd, env, "Add", SoundAdd );
 		F( snd, env, "Play", SoundPlay );
 		F( snd, env, "PlayFile", SndNoop );
+		F( snd, env, "EmitHint", SndNoop );      // tells NPCs about a danger
 		F( snd, env, "GetProperties", SoundGetProps );
 		F( g, env, "CreateSound", CreateSoundFn );
 		LoadVmEvents();
@@ -106,7 +107,7 @@ public static class GmcSound
 	}
 
 	static double VmDuration( string text ) =>
-		double.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d ) && d > 0 ? d : 1;
+		double.TryParse( text, GmcK.FloatStyle, System.Globalization.CultureInfo.InvariantCulture, out var d ) && d > 0 ? d : 1;
 
 	static GmcSeqSounds VmSounds( string duration, string events )
 	{
@@ -116,7 +117,7 @@ public static class GmcSound
 		{
 			int eq = ev.IndexOf( '=' );
 			if ( eq <= 0 ) continue;
-			if ( !double.TryParse( ev.Substring( 0, eq ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cyc ) ) continue;
+			if ( !double.TryParse( ev.Substring( 0, eq ), GmcK.FloatStyle, System.Globalization.CultureInfo.InvariantCulture, out var cyc ) ) continue;
 			seq.Cycles.Add( cyc ); seq.Names.Add( ev.Substring( eq + 1 ) );
 		}
 		return seq;
@@ -144,7 +145,7 @@ public static class GmcSound
 	{
 		switch ( id )
 		{
-			case SoundAdd:
+			case 700 /*SoundAdd*/:
 			{
 				if ( LuaOps.At( a, 0 ) is not LuaTable t ) return LuaOps.Empty;
 				var name = t.RawGetStr( "name" ) is string n ? n.ToLowerInvariant() : null;
@@ -159,20 +160,20 @@ public static class GmcSound
 				State.Scripts[name] = d;
 				return LuaOps.Empty;
 			}
-			case SoundPlay:
+			case 701 /*SoundPlay*/:
 			{
 				// sound.Play( name, pos, level, pitch, volume )
 				var pos = LuaOps.At( a, 1 ) is LuaVec v ? new Vector3( (float)v.X, (float)v.Y, (float)v.Z ) : Vector3.Zero;
 				Play( pos, null, LuaOps.At( a, 0 ) as string, GmcMath.Num( a, 3, 100 ), GmcMath.Num( a, 4, 1 ) );
 				return LuaOps.Empty;
 			}
-			case EntEmit:
+			case 710 /*EntEmit*/:
 			{
 				// ent:EmitSound( name, level, pitch, volume, channel )
 				if ( LuaOps.At( a, 0 ) is LuaEntity e && e.Alive ) Play( e.Go.WorldPosition, e.Go, LuaOps.At( a, 1 ) as string, GmcMath.Num( a, 3, 100 ), GmcMath.Num( a, 4, 1 ) );
 				return LuaOps.Empty;
 			}
-			case SoundGetProps:
+			case 711 /*SoundGetProps*/:
 			{
 				var name = LuaOps.At( a, 0 ) as string;
 				if ( name is null || !State.Scripts.TryGetValue( Clean( name ).ToLowerInvariant(), out var d ) ) return R( null );
@@ -182,7 +183,7 @@ public static class GmcSound
 				t.RawSet( "volume", d.VolMax ); t.RawSet( "pitch", d.PitchMax ); t.RawSet( "level", 75.0 ); t.RawSet( "channel", 0.0 );
 				return R( t );
 			}
-			case CreateSoundFn:
+			case 702 /*CreateSoundFn*/:
 			{
 				// CreateSound( ent, name ): an object with Play/Stop/ChangeVolume/...; plays on demand.
 				var o = new LuaTable();
@@ -195,10 +196,10 @@ public static class GmcSound
 				F( o, f.Env, "GetVolume", SndVolume ); F( o, f.Env, "GetPitch", SndPitch );
 				return R( o );
 			}
-			case SndPlay: case SndPlayEx:
+			case 703 /*SndPlay*/: case 704 /*SndPlayEx*/:
 			{
 				if ( LuaOps.At( a, 0 ) is not LuaTable o ) return LuaOps.Empty;
-				if ( id == SndPlayEx ) { o.RawSet( "\u0001vol", GmcMath.Num( a, 1, 1 ) ); o.RawSet( "\u0001pitch", GmcMath.Num( a, 2, 100 ) ); }
+				if ( id == 704 /*SndPlayEx*/ ) { o.RawSet( "\u0001vol", GmcMath.Num( a, 1, 1 ) ); o.RawSet( "\u0001pitch", GmcMath.Num( a, 2, 100 ) ); }
 				if ( o.RawGetStr( "\u0001h" ) is SoundHandle old && old.IsValid() ) old.Stop( 0 );
 				var e = o.RawGetStr( "\u0001ent" ) as LuaEntity;
 				var go = e is not null && e.Alive ? e.Go : null;
@@ -206,31 +207,31 @@ public static class GmcSound
 				o.RawSet( "\u0001h", h );
 				return LuaOps.Empty;
 			}
-			case SndStop:
+			case 705 /*SndStop*/:
 			{
 				if ( LuaOps.At( a, 0 ) is LuaTable o && o.RawGetStr( "\u0001h" ) is SoundHandle h && h.IsValid() ) h.Stop( (float)GmcMath.Num( a, 1, 0 ) );
 				return LuaOps.Empty;
 			}
-			case SndVolume: case SndPitch:
+			case 706 /*SndVolume*/: case 707 /*SndPitch*/:
 			{
 				if ( LuaOps.At( a, 0 ) is not LuaTable o ) return R( 0.0 );
-				var key = id == SndVolume ? "\u0001vol" : "\u0001pitch";
+				var key = id == 706 /*SndVolume*/ ? "\u0001vol" : "\u0001pitch";
 				if ( f.FnName.StartsWith( "Get" ) ) return R( o.RawGetStr( key ) );
-				double v = GmcMath.Num( a, 1, id == SndVolume ? 1 : 100 );
+				double v = GmcMath.Num( a, 1, id == 706 /*SndVolume*/ ? 1 : 100 );
 				o.RawSet( key, v );
 				if ( o.RawGetStr( "\u0001h" ) is SoundHandle h && h.IsValid() )
 				{
-					if ( id == SndVolume ) h.Volume = (float)v; else h.Pitch = (float)( v / 100 );
+					if ( id == 706 /*SndVolume*/ ) h.Volume = (float)v; else h.Pitch = (float)( v / 100 );
 				}
 				return LuaOps.Empty;
 			}
-			case SndIsPlaying:
+			case 708 /*SndIsPlaying*/:
 			{
 				// Braces: an unbraced pattern variable would share the switch block's scope with the other cases.
 				bool playing = LuaOps.At( a, 0 ) is LuaTable po && po.RawGetStr( "\u0001h" ) is SoundHandle ph && ph.IsValid() && ph.IsPlaying;
 				return R( LuaOps.Bool( playing ) );
 			}
-			case SndLevel: return R( 75.0 );
+			case 712 /*SndLevel*/: return R( 75.0 );
 			default: return LuaOps.Empty;
 		}
 	}

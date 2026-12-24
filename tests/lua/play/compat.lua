@@ -80,6 +80,14 @@ try( "pellets", function()
 	check( "TraceEntity", hull.Hit and hull.HitPos.z > down.HitPos.z - 1, hull.HitPos, down.HitPos )
 end )
 
+try( "bullets fired by bullets", function()
+	local count, src = 0, ply:GetShootPos()
+	local b = { Num = 1, Src = src, Dir = Vector( 0, 0, -1 ), Spread = Vector( 0, 0, 0 ), Damage = 0, Tracer = 0, Attacker = ply }
+	b.Callback = function() count = count + 1 if count < 40 then ply:FireBullets( b ) end end
+	ply:FireBullets( b )
+	check( "40 bullets, each fired by the last", count == 40, count )
+end )
+
 try( "an entity's bullets", function()
 	local mine, sum = ply:Health(), 0
 	for _, x in ipairs( ents.FindInSphere( ply:GetPos(), 60 ) ) do if x ~= ply and x ~= npc then sum = sum + 1 x:TakeDamage( 5, npc, npc ) end end
@@ -93,6 +101,66 @@ try( "an entity's bullets", function()
 	e:FireBullets( { Num = 1, Src = e:GetPos(), Dir = ( to - e:GetPos() ):GetNormalized(), Damage = 7, Attacker = ply } )
 	check( "a turret's bullet does its damage", before - npc:Health() == 7, before - npc:Health() )
 	e:Remove()
+end )
+
+try( "IsValid", function()
+	check( "nil, false, a table and NULL aren't valid", not IsValid( nil ) and not IsValid( false ) and not IsValid( {} ) and not IsValid( NULL ) )
+	check( "an entity and the player are", IsValid( ply ) and IsValid( npc ) )
+	check( "an object's own answer is given back", IsValid( { IsValid = function( t ) return t.answer end, answer = 5 } ) == 5 )
+	check( "IsValid = false is not valid", IsValid( { IsValid = false } ) == false )
+	check( "a number is an error, as in GMod", not pcall( IsValid, 5 ) )
+end )
+
+try( "class fields of a weapon nobody has touched yet", function()
+	-- A new weapon reads its class's functions through its bases until something needs them all: both lookups must see them.
+	local base, child = { "first", Base = "weapon_base", GmcBaseOnly = function() return "base" end }, { Base = "gmc_test_base" }
+	weapons.Register( base, "gmc_test_base" )
+	weapons.Register( child, "gmc_test_child" )
+	for _, cls in ipairs( { "gmc_test_base", "gmc_test_child" } ) do
+		local made = weapons.Get( cls )
+		check( cls .. " finds its base's function", made.GmcBaseOnly ~= nil and made:GmcBaseOnly() == "base" )
+		check( cls .. " finds its base's positional entry", weapons.Get( cls )[1] == "first", weapons.Get( cls )[1] )
+	end
+	local w = ply:GetActiveWeapon()
+	if IsValid( w ) and w.Base then
+		local seen, missing = 0, ""
+		for k, v in pairs( weapons.GetStored( w:GetClass() ) or {} ) do
+			if isfunction( v ) then seen = seen + 1 if w[k] == nil then missing = missing .. " " .. k end end
+		end
+		check( "the weapon in hand has all of its class's functions", missing == "", seen, missing )
+		-- What isn't there is remembered too: that must not hide a field set later, here or on another weapon.
+		check( "a field that isn't there", w.GmcLater == nil and w.GmcLater == nil )
+		w.GmcLater = 5
+		check( "is seen once it is set", w.GmcLater == 5, w.GmcLater )
+		w.GmcLater = nil
+		check( "and gone again", w.GmcLater == nil )
+	end
+end )
+
+try( "the two states' own fields on a player", function()
+	-- Shared weapon code keeps cooldowns on its owner, and runs once in each state: neither may see the other's as its own.
+	ply.GmcCooldown = 1
+	check( "the server's field", ply.GmcCooldown == 1 )
+	ply.GmcCooldown = nil
+	check( "cleared", ply.GmcCooldown == nil )
+end )
+
+try( "a table changed while it is walked", function()
+	local t, seen = {}, 0
+	for i = 1, 20 do t["k" .. i] = i end
+	for k, v in pairs( t ) do seen = seen + 1 t[k] = nil end
+	check( "removing fields in pairs", seen == 20 and next( t ) == nil, seen )
+	local vm = ply:GetViewModel()
+	if IsValid( vm ) and vm:GetBoneCount() > 3 then
+		for i = 1, 3 do vm:ManipulateBoneScale( 2, Vector( 0, 0, 0 ) ) end
+		local hidden = vm:GetManipulateBoneScale( 2 )
+		for i = 1, 3 do vm:ManipulateBoneScale( 2, Vector( 1, 1, 1 ) ) end
+		check( "a bone scale set again and again", hidden == Vector( 0, 0, 0 ) and vm:GetManipulateBoneScale( 2 ) == Vector( 1, 1, 1 ), hidden )
+		local was = vm:GetBodygroup( 1 )
+		vm:SetBodygroup( 1, 1 ) vm:SetBodygroup( 1, 1 )
+		check( "a body group set twice", vm:GetBodygroup( 1 ) == 1, vm:GetBodygroup( 1 ) )
+		vm:SetBodygroup( 1, was )
+	end
 end )
 
 try( "view model", function()

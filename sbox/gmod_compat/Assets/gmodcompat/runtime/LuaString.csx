@@ -32,7 +32,7 @@ public static class LuaStringLib
 	{
 		switch ( f.Fn )
 		{
-			case Byte:
+			case 1000 /*Byte*/:
 			{
 				var s = LuaStdlib.CheckString( a, 0, f );
 				int i = PosRelat( LuaStdlib.OptInt( a, 1, f, 1 ), s.Length );
@@ -44,7 +44,7 @@ public static class LuaStringLib
 				for ( int k = i; k <= j; k++ ) r[k - i] = LuaOps.Num( s[k - 1] );
 				return r;
 			}
-			case Char:
+			case 1001 /*Char*/:
 			{
 				var sb = new System.Text.StringBuilder( a.Length );
 				for ( int i = 0; i < a.Length; i++ )
@@ -55,22 +55,22 @@ public static class LuaStringLib
 				}
 				return R( sb.ToString() );
 			}
-			case Len:
+			case 1006 /*Len*/:
 				return R( LuaOps.Num( LuaStdlib.CheckString( a, 0, f ).Length ) );
-			case Lower:
-			case Upper:
+			case 1007 /*Lower*/:
+			case 1012 /*Upper*/:
 			{
 				var s = LuaStdlib.CheckString( a, 0, f );
 				var chars = s.ToCharArray();
 				for ( int i = 0; i < chars.Length; i++ )
 				{
 					char c = chars[i];
-					if ( f.Fn == Lower && c >= 'A' && c <= 'Z' ) chars[i] = (char)( c + 32 );
-					else if ( f.Fn == Upper && c >= 'a' && c <= 'z' ) chars[i] = (char)( c - 32 );
+					if ( f.Fn == 1007 /*Lower*/ && c >= 'A' && c <= 'Z' ) chars[i] = (char)( c + 32 );
+					else if ( f.Fn == 1012 /*Upper*/ && c >= 'a' && c <= 'z' ) chars[i] = (char)( c - 32 );
 				}
 				return R( new string( chars ) );
 			}
-			case Rep:
+			case 1009 /*Rep*/:
 			{
 				var s = LuaStdlib.CheckString( a, 0, f );
 				int n = LuaStdlib.CheckInt( a, 1, f );
@@ -86,13 +86,13 @@ public static class LuaStringLib
 				}
 				return R( sb.ToString() );
 			}
-			case Reverse:
+			case 1010 /*Reverse*/:
 			{
 				var chars = LuaStdlib.CheckString( a, 0, f ).ToCharArray();
 				Array.Reverse( chars );
 				return R( new string( chars ) );
 			}
-			case Sub:
+			case 1011 /*Sub*/:
 			{
 				var s = LuaStdlib.CheckString( a, 0, f );
 				int i = PosRelat( LuaStdlib.OptInt( a, 1, f, 1 ), s.Length );
@@ -101,21 +101,21 @@ public static class LuaStringLib
 				if ( j > s.Length ) j = s.Length;
 				return R( i > j ? "" : s.Substring( i - 1, j - i + 1 ) );
 			}
-			case Format:
+			case 1003 /*Format*/:
 				return R( LuaFormat.Format( f, a ) );
-			case Find:
+			case 1002 /*Find*/:
 				return FindAux( f, a, true );
-			case Match:
+			case 1008 /*Match*/:
 				return FindAux( f, a, false );
-			case Gmatch:
+			case 1004 /*Gmatch*/:
 			{
 				var s = LuaStdlib.CheckString( a, 0, f );
 				var p = LuaStdlib.CheckString( a, 1, f );
 				return R( new LuaGmatchIterator( s, p ) );
 			}
-			case Gsub:
+			case 1005 /*Gsub*/:
 				return Gsubst( f, a );
-			case Dump:
+			case 1013 /*Dump*/:
 				throw new LuaError( "unable to dump given function" );
 		}
 		throw new LuaError( "unknown builtin " + f.Fn );

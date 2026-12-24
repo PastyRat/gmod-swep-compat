@@ -14,7 +14,7 @@ Use your Garry's Mod Workshop weapons and entities in s&box Sandbox. You need tw
 3. Close s&box again.
 
 ### 2. Get the GMod addons you want
-1. Subscribe to weapon or entity addons on the **Garry's Mod** Workshop, as you would for GMod.
+1. Subscribe to weapon addons on the **Garry's Mod** Workshop, as you would for GMod.
 2. Start Garry's Mod once, wait until it has finished downloading and loading them, then close it.
 
 ### 3. Choose them in the picker
@@ -55,7 +55,7 @@ Everyone needs GMod Compat from the Workshop. Only the host needs the picker, an
 Many weapon packs run, including M9K, CS:GO Knives and Black Mesa Weapons: firing, ammo, reloading, animations, sounds and tracers, plus scripted entities with physics, use and touch. Not every addon works.
 
 ## Known limits
-- Up to 400 weapons and 100 entities in the spawn menu at a time.
+- Up to 800 weapons and 100 entities in the spawn menu at a time.
 - Not supported yet: custom HUDs and menus (`surface`, `draw`, `vgui`), tool gun tools, GMod particle effects, extra models from SWEP Construction Kit, and coroutines.
 - Addons that send their own network messages may not work properly.
 - Multiplayer: the addons' code runs on the host, so guests feel their ping when they shoot.
@@ -68,8 +68,6 @@ Many weapon packs run, including M9K, CS:GO Knives and Black Mesa Weapons: firin
 
 ## About this project
 This is an unofficial fan project, not made or endorsed by Facepunch. It contains no Garry's Mod files or Workshop addons: the picker reads them from your own PC.
-
-`gmod_map_picker.py` is a separate, optional tool that makes GMod Workshop **maps** visible to s&box.
 
 ## For developers
 - `sbox/gmod_compat` is the s&box addon: Lua runtime, GMod API, loader and spawn menu slots.

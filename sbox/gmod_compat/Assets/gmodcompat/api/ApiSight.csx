@@ -26,6 +26,10 @@ public sealed class GmcMat
 {
 	public string Name, Tex;
 	public bool Tinted = true, Add;       // Tinted: the draw colour applies ($vertexcolor); without it only its alpha does
+	public bool Glass;                     // a model's see-through material that the mount draws solid
+	public double Alpha = -1;              // how solid its texture is, 0 to 255 (GmcModels.Clear); -1 not looked at
+	public string Shader = "UnlitGeneric";
+	public readonly Dictionary<string, object> Props = new();      // what Lua set on it, "$name" -> value
 }
 
 /// <summary>A panel showing one GmcHudOp, and what it was last set up for.</summary>
@@ -79,7 +83,7 @@ public static class GmcDraw
 		env.G.RawSet( "Material", new GmcNative( env, 1080, "Material" ) );
 	}
 
-	/// <summary>The packager's materials.txt files: name, texture, and v (takes the draw colour) / a (additive).</summary>
+	/// <summary>The packager's materials.txt files: name, texture, and v (takes the draw colour) / a (additive) / g (see-through on a model, but drawn solid by the mount).</summary>
 	static void LoadMaterials()
 	{
 		State.Mats.Clear();
@@ -95,7 +99,7 @@ public static class GmcDraw
 
 	static void MaterialRow( string[] p )
 	{
-		if ( p.Length == 3 ) State.Mats[p[0]] = new GmcMat { Name = p[0], Tex = p[1], Tinted = p[2].Contains( "v" ), Add = p[2].Contains( "a" ) };
+		if ( p.Length == 3 ) State.Mats[p[0]] = new GmcMat { Name = p[0], Tex = p[1], Tinted = p[2].Contains( "v" ), Add = p[2].Contains( "a" ), Glass = p[2].Contains( "g" ) };
 	}
 
 	/// <summary>"scope/lens", "scope/lens.vmt", "materials/icons/x.png" ...: the listed material, else the texture of the same name.</summary>
@@ -113,6 +117,7 @@ public static class GmcDraw
 	/// <summary>A texture from the GMod mount; null while it can't be found (asked again every few seconds).</summary>
 	public static Texture Load( string tex )
 	{
+		if ( tex.StartsWith( "rt:" ) ) return null;      // a render target: a description (GmcPic), not a texture
 		if ( State.Textures.TryGetValue( tex, out var have ) ) return have;
 		if ( State.TextureNext.TryGetValue( tex, out var next ) && Time.Now < next && next - Time.Now < 6 ) return null;
 		State.TextureNext[tex] = Time.Now + 5;
@@ -122,10 +127,10 @@ public static class GmcDraw
 		return t;
 	}
 
-	static double ScreenW() => State.W > 0 ? State.W : Math.Max( 1.0, Screen.Width );
-	static double ScreenH() => State.H > 0 ? State.H : Math.Max( 1.0, Screen.Height );
+	public static double ScreenW() => State.W > 0 ? State.W : Math.Max( 1.0, Screen.Width );
+	public static double ScreenH() => State.H > 0 ? State.H : Math.Max( 1.0, Screen.Height );
 
-	static Color ColorOf( object[] a, int i, Color def )
+	public static Color ColorOf( object[] a, int i, Color def )
 	{
 		if ( LuaOps.At( a, i ) is LuaTable t )
 			return new Color( (float)( Num( t, "r", 255 ) / 255 ), (float)( Num( t, "g", 255 ) / 255 ), (float)( Num( t, "b", 255 ) / 255 ), (float)( Num( t, "a", 255 ) / 255 ) );
@@ -155,7 +160,7 @@ public static class GmcDraw
 		{
 			op.Tex = m.Tex;
 			op.Add = m.Add;
-			if ( !m.Tinted ) op.Color = Color.White.WithAlpha( State.Color.a );
+			if ( !m.Tinted ) op.Color = GmcCalls.Faded( Color.White, State.Color.a );
 		}
 		Put( op );
 	}
@@ -173,7 +178,7 @@ public static class GmcDraw
 
 	public static object[] Dispatch( GmcNative f, int id, object[] a )
 	{
-		if ( id >= 1080 ) return MatFn( f, id, a );
+		if ( id >= 1080 ) return MatFn( f, a );
 		if ( id >= 1050 ) return DrawFn( id - 1050, a );
 		switch ( id - 1000 )
 		{
@@ -220,7 +225,7 @@ public static class GmcDraw
 		var was = State.Color;
 		State.Color = c;
 		for ( int i = 0; i < 48; i++ )
-			Line( x + r * Math.Cos( i * Math.PI / 24 ), y + r * Math.Sin( i * Math.PI / 24 ), x + r * Math.Cos( ( i + 1 ) * Math.PI / 24 ), y + r * Math.Sin( ( i + 1 ) * Math.PI / 24 ) );
+			Line( x + r * Math.Cos( i * GmcK.Pi / 24 ), y + r * Math.Sin( i * GmcK.Pi / 24 ), x + r * Math.Cos( ( i + 1 ) * GmcK.Pi / 24 ), y + r * Math.Sin( ( i + 1 ) * GmcK.Pi / 24 ) );
 		State.Color = was;
 	}
 
@@ -244,22 +249,8 @@ public static class GmcDraw
 		return new object[] { TextWidth( s, size ), size };
 	}
 
-	static object[] MatFn( GmcNative f, int id, object[] a )
-	{
-		if ( id == 1080 )
-		{
-			// Material( name ): an object whose other methods are logged no-ops, as before.
-			var o = GmcApi.StubObject( f );
-			o.RawSet( "\u0001mat", LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) );
-			foreach ( var n in new[] { "Width", "Height", "GetName", "IsError" } ) o.RawSet( n, new GmcNative( f.Env, 1081, n ) );
-			return new object[] { o, 0.0 };
-		}
-		var name = ( LuaOps.At( a, 0 ) as LuaTable )?.RawGetStr( "\u0001mat" ) as string ?? "";
-		if ( f.FnName == "GetName" ) return R( name );
-		if ( f.FnName == "IsError" ) return R( LuaOps.False );
-		var t = Load( Find( name ).Tex );
-		return R( t is null ? 64.0 : f.FnName == "Width" ? (double)t.Width : (double)t.Height );
-	}
+	// Material( name, flags ): the same object for the same name, so what one file sets on it another sees.
+	static object[] MatFn( GmcNative f, object[] a ) => new object[] { GmcRender.MaterialObject( f.Env, LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) ), 0.0 };
 
 	// ---- painting, on the holder's machine ---------------------------------------------------
 
@@ -286,8 +277,8 @@ public static class GmcDraw
 			State.Panels.Clear();
 			if ( Game.ActiveScene is null ) return null;
 			var go = new GameObject( true, "gmod_hud" );
-			go.NetworkMode = NetworkMode.Never;
-			go.Flags |= GameObjectFlags.NotSaved;
+			go.NetworkMode = GmcK.NoNet;
+			go.Flags |= GmcK.NotSaved;
 			State.Screen = go.Components.Create<ScreenPanel>();
 			State.Screen.ZIndex = -10;
 			State.Screen.AutoScreenScale = false;
@@ -300,7 +291,7 @@ public static class GmcDraw
 	{
 		if ( p.Key == "" ) return;
 		p.Key = "";
-		p.Panel.Style.Display = Sandbox.UI.DisplayMode.None;
+		p.Panel.Style.Display = GmcK.Hidden;
 	}
 
 	static int PaintOp( Sandbox.UI.Panel root, GmcHudOp op, int used, double w, double h )
@@ -337,7 +328,7 @@ public static class GmcDraw
 			double dx = op.C - op.A, dy = op.D - op.B;
 			x = ( op.A + op.C ) / 2; y = ( op.B + op.D ) / 2;
 			wide = Math.Max( 1, Math.Sqrt( dx * dx + dy * dy ) ); tall = 1;
-			turn = Math.Atan2( dy, dx ) * 180 / Math.PI;
+			turn = Math.Atan2( dy, dx ) * 180 / GmcK.Pi;
 		}
 		else if ( op.Kind == 't' )
 		{
@@ -347,9 +338,9 @@ public static class GmcDraw
 			y = op.E == 1 ? op.B : op.E == 4 ? op.B - tall / 2 : op.B + tall / 2;
 		}
 		var st = panel.Style;
-		st.Display = Sandbox.UI.DisplayMode.Flex;
-		st.Position = Sandbox.UI.PositionMode.Absolute;
-		st.PointerEvents = Sandbox.UI.PointerEvents.None;
+		st.Display = GmcK.Shown;
+		st.Position = GmcK.Placed;
+		st.PointerEvents = GmcK.NoMouse;
 		st.Left = Sandbox.UI.Length.Percent( (float)( ( x - wide / 2 ) * 100 / w ) );
 		st.Top = Sandbox.UI.Length.Percent( (float)( ( y - tall / 2 ) * 100 / h ) );
 		st.Width = Sandbox.UI.Length.Percent( (float)( wide * 100 / w ) );
@@ -358,14 +349,14 @@ public static class GmcDraw
 		st.BackgroundImage = tex;
 		st.BackgroundSizeX = Sandbox.UI.Length.Percent( 100f );
 		st.BackgroundSizeY = Sandbox.UI.Length.Percent( 100f );
-		st.BackgroundRepeat = Sandbox.UI.BackgroundRepeat.NoRepeat;
+		st.BackgroundRepeat = GmcK.OneImage;
 		st.BackgroundTint = tex is null ? Color.White : op.Color;
 		st.BackgroundColor = tex is null && op.Kind != 't' ? op.Color : Color.Transparent;
 		st.Set( "transform", turn == 0 ? "none" : "rotate( " + turn.ToString( "F2" ) + "deg )" );      // PanelTransform is unavailable in scripts
 		panel.Text = op.Text;
 		st.FontColor = op.Color;
 		st.FontSize = Sandbox.UI.Length.Pixels( (float)( op.Kind == 't' ? op.C * 0.8 * Screen.Height / h : 12 ) );
-		st.TextAlign = op.D == 1 ? Sandbox.UI.TextAlign.Center : op.D == 2 ? Sandbox.UI.TextAlign.Right : Sandbox.UI.TextAlign.Left;
+		st.TextAlign = op.D == 1 ? GmcK.Middle : op.D == 2 ? GmcK.RightSide : GmcK.LeftSide;
 	}
 
 	// ---- for a guest's machine: the same as text ---------------------------------------------
@@ -421,6 +412,8 @@ public static class GmcClient
 		e.ClassName = s.ClassName;
 		e.Swep = s;
 		e.Shared = s.Ent;
+		e.Lib = null;
+		GmcModels.AddDt( e, env );
 		e.Index = s.Ent.Index;
 		int pos = -1;
 		while ( ( pos = table.NextPosition( pos ) ) >= 0 ) e.Fields.RawSet( table.KeyAt( pos ), table.ValueAt( pos ) );
@@ -497,6 +490,7 @@ public static class GmcSight
 		s.HideView = false;
 		var w = s.Swep;
 		if ( w is null || !w.IsValid() || w.LookAim == 75f && !w.LookHide && w.LookSightPos == Vector3.Zero && w.LookHud == "" ) return;
+		w.LookTilt = Rotation.Identity; w.LookViewFov = 0f;
 		w.LookAim = 75f; w.LookHide = false; w.LookSightPos = Vector3.Zero; w.LookSightRot = Rotation.Identity; w.LookHud = "";
 		GmcLooks.Of( w ).Hud = null;
 	}
@@ -510,6 +504,17 @@ public static class GmcSight
 		var f = c.Fields;
 		var vt = GmcClient.Call( s, "TranslateFOV", new object[] { c, fov } );
 		fov = Math.Clamp( N( LuaOps.At( vt, 0 ), fov ), 1, 170 );
+		var tilt = Rotation.Identity;
+		if ( GmcClient.Has( s, "CalcView" ) )
+		{
+			// SWEP:CalcView( ply, pos, ang, fov ). Its angles and field of view are used; a moved eye is not (few weapons do that).
+			var eye = player.EyeTransform;
+			var ea = GmcCalls.Euler( eye.Rotation );
+			var cv = GmcClient.Call( s, "CalcView", new object[] { c, GmcWorld.Wrap( player.GameObject ), V( eye.Position ), new LuaAng( ea.pitch, ea.yaw, ea.roll ), fov } );
+			if ( LuaOps.At( cv, 1 ) is LuaAng ca && Finite( ca.P ) && Finite( ca.Y ) && Finite( ca.R ) ) tilt = Rotation.From( ea.pitch, ea.yaw, ea.roll ).Inverse * Rotation.From( (float)ca.P, (float)ca.Y, (float)ca.R );
+			fov = Math.Clamp( N( LuaOps.At( cv, 2 ), fov ), 1, 170 );
+		}
+		if ( w.LookTilt != tilt ) w.LookTilt = tilt;
 		bool hide = s.HideView || GmcClient.Has( s, "ShouldDrawViewModel" ) && LuaOps.At( GmcClient.Call( s, "ShouldDrawViewModel" ), 0 ) is bool show && !show;
 		Place( s, c, player, out var pos, out var rot );
 		Set( w, fov, pos, rot, hide );
@@ -534,7 +539,7 @@ public static class GmcSight
 	static void Place( GmcSwepInst s, LuaEntity c, Player player, out Vector3 pos, out Rotation rot )
 	{
 		var eye = player.EyeTransform;
-		var an = eye.Rotation.Angles();
+		var an = GmcCalls.Euler( eye.Rotation );
 		var p0 = V( eye.Position );
 		var a0 = new LuaAng( an.pitch, an.yaw, an.roll );
 		var p = p0; var a = a0;
@@ -579,7 +584,7 @@ public static class GmcSight
 	public static float Zoomed( float camera, float fov )
 	{
 		if ( fov == 75f ) return camera;
-		float ratio = MathF.Tan( fov * MathF.PI / 360f ) / MathF.Tan( 75f * MathF.PI / 360f );
-		return MathF.Atan( MathF.Tan( camera * MathF.PI / 360f ) * ratio ) * 360f / MathF.PI;
+		float ratio = MathF.Tan( fov * GmcK.PiF / 360f ) / MathF.Tan( 75f * GmcK.PiF / 360f );
+		return MathF.Atan( MathF.Tan( camera * GmcK.PiF / 360f ) * ratio ) * 360f / GmcK.PiF;
 	}
 }

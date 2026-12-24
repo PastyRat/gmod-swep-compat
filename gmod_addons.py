@@ -14,6 +14,7 @@ Nothing is written to the Workshop or Garry's Mod folders.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -100,6 +101,14 @@ def is_view_model(name):
         return False
     base = name.rsplit("/", 1)[-1]
     return base.startswith(("v_", "c_"))
+
+
+VIEW_MODEL = re.compile(rb'\bViewModel\s*=\s*["\']([^"\'\r\n]+\.mdl)["\']', re.I)
+
+
+def view_models_named(data):
+    """The view models a weapon's Lua names: not every pack calls them v_ or c_."""
+    return {m.decode("latin-1").replace("\\\\", "/").replace("\\", "/").lower() for m in VIEW_MODEL.findall(data)}
 
 
 def addon_has_lua(info):
@@ -249,6 +258,26 @@ def hud_material(name, data):
     return m.group(1), f"materials/{tex}.vtf", flags
 
 
+GLASS_MATERIAL = re.compile(r"materials/(models/.+)\.vmt")
+
+
+def glass_material(name, data):
+    """(material, texture path, "g") for a model's see-through material that the mount draws solid, or None: one that
+    is $translucent and also uses its texture's alpha for its reflections. The game clears those that are nearly
+    invisible in GMod (the glass of a sight)."""
+    m = GLASS_MATERIAL.fullmatch(name.lower())
+    data = re.sub(rb"//[^\r\n]*", b"", data) if m else b""
+    t = BASE_TEXTURE.search(data)
+    if not t or not all(re.search(rb'^\s*"?\$' + key + rb'"?\s+"?1', data, re.I | re.M)
+                        for key in (b"translucent", b"base(?:map)?alphaenvmapmask")):
+        return None
+    tex = (t.group(1) or t.group(2)).decode("latin-1").strip().replace("\\", "/").strip("/").lower()
+    tex = tex.removeprefix("materials/").removesuffix(".vtf")
+    if not tex or re.search(r"[\t\r\n]", tex + m.group(1)):
+        return None
+    return m.group(1), f"materials/{tex}.vtf", "g"
+
+
 def materials_text(materials):
     """The materials.txt the game reads: '<material> TAB <texture path> TAB <flags>' per line."""
     return "".join(f"{name}\t{tex}\t{flags}\n" for name, (tex, flags) in sorted(materials.items()))
@@ -287,8 +316,12 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
     shutil.rmtree(tmp_dir, ignore_errors=True)
     os.makedirs(tmp_dir)
     try:
+        named = set()
+        for _, data in iter_gma_files(path, lambda n: n.startswith("lua/") and n.endswith(".lua"), MAX_LUA_FILE):
+            named |= view_models_named(data)
         for name, data in iter_gma_files(path, lambda n: (n.startswith("lua/") and n.endswith(".lua")) or is_view_model(n)
-                                         or HUD_MATERIAL.fullmatch(n.lower()),
+                                         or n.lower() in named
+                                         or n.lower().endswith(".vmt"),
                                          MAX_LUA_FILE):
             if cancel is not None and cancel.is_set():
                 raise InterruptedError()
@@ -296,7 +329,7 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
                 icon = spawn_icon(name, data)
                 if icon:
                     icons[icon[0]] = icon[1]
-                hud = hud_material(name, data)
+                hud = hud_material(name, data) or glass_material(name, data)
                 if hud:
                     materials[hud[0]] = hud[1:]
                 continue
@@ -323,6 +356,8 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
             except Exception as e:                    # a translator bug: report, keep going
                 errors.append({"file": rel, "error": f"translator: {type(e).__name__}: {e}"})
                 continue
+            # The game replaces some of an addon's functions by C# versions, only for the exact file those were made from.
+            source = f"// Lua sha1 {hashlib.sha1(data).hexdigest()}\n{source}"
             realm, run, order, kind = classify(rel)
             ext = ".server.csx" if realm == "server" else ".csx"
             csx = f"{csx_name(rel)}{ext}"

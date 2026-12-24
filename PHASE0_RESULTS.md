@@ -198,6 +198,24 @@ Everything still passes: 9/9 semantics suites in s&box, 55 unit tests, and the w
 **What's left:** calls and table operations still cost ~0.7–2.5 µs, because Breen charges ~100–250 ns per method call and the runtime needs several per Lua operation. Further gains would come from fewer calls per operation (more specialised helpers) and from shrinking generated code for load time (shorter names).
 
 
+## Speed work 2 (2026-12-24, for ARC9)
+
+Measured in the editor on a held ARC9 weapon (one frame: about 3,600 field reads by constant name, 3,500 other lookups, 1,300 method lookups, 2,700 string joins, 1,450 engine calls):
+
+| Operation | Before | After |
+|---|---|---|
+| `self.Field` / a field that isn't there | 1.4 / 5.1 µs | 0.8-1.4 / 1.2 |
+| looking up an engine method on an entity | 3.9 | 1.2 |
+| `IsValid( ent )` | 12 | 3.7 |
+| `CurTime()`, `engine.TickCount()` | 3.2 | 0.8 |
+| `self:GetOwner()`, `self:Clip1()` | 6.4, 4.7 | 2.7, 1.8 |
+| `ply:IsNPC()`, `ply:EyeAngles()` | 10.6, 10 | 1.7, 5 |
+| `Vector( x, y, z )` | 10 | 4.2 |
+
+- **Not the cause:** the engine's 256 classes per call site (it forgets the oldest, and one frame stays below it), and interpreted code (the engine refuses none of ARC9's 518 functions).
+- One call a frame costs about 20 µs more than the same call in a loop.
+- Offline a call into the same file costs nearly as much as one into another file, unlike what "Speed work" above found.
+
 ## Phase 3: picker and loader (2026-12-18)
 
 **What scripts can't do (all tested in play mode):** a `GameObjectSystem` subclass in a script is never created; `ISceneStartup` is unavailable; `[Event(...)]` is unavailable; `[ConCmd]` in a script isn't registered; `Task.Delay`, `Task.Yield` and `GameTask` can't be awaited in loaded scripts; top-level statements run when the file loads, but `Game.ActiveScene` is null then; `Global.I*Events` listeners only receive events if they are Components in the scene (`RunEvent` found no plain-class listener). `GameObjectSystem<T>` with an own generic base also fails. **What works:** a `Component` subclass in a script that's part of a prefab (spawned from a `.sent`) gets `OnStart`/`OnUpdate`. So the loader is that component.

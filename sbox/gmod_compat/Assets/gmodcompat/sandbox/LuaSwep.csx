@@ -24,12 +24,16 @@ public sealed class LuaSwep : BaseSandboxWeapon
 	[Sync( SyncFlags.FromHost )] public int LookSkin { get; set; }
 	[Sync( SyncFlags.FromHost )] public int LookViewSkin { get; set; }
 	[Sync( SyncFlags.FromHost )] public long LookViewBody { get; set; }                     // the view model's body groups: a byte each, value + 1, 0 for not set
+	[Sync( SyncFlags.FromHost )] public long LookViewBody2 { get; set; }                    // groups 8 to 15
+	[Sync( SyncFlags.FromHost )] public bool LookHands { get; set; }                        // SWEP.UseHands: the view model has no arms of its own
+	[Sync( SyncFlags.FromHost )] public float LookViewFov { get; set; }                     // the field of view the weapon draws its view model with, across at 16:9; 0: LookFov's
 	[Sync( SyncFlags.FromHost )] public int LookTracer { get; set; } = 1;       // every how many bullets a tracer shows
 
 	// Sights and scopes (GmcSight), for the holder's screen.
 	[Sync( SyncFlags.FromHost )] public float LookAim { get; set; } = 75f;                  // ply:SetFOV; GMod's 75 is no zoom
 	[Sync( SyncFlags.FromHost )] public Vector3 LookSightPos { get; set; }                  // GetViewModelPosition, relative to the eye
 	[Sync( SyncFlags.FromHost )] public Rotation LookSightRot { get; set; } = Rotation.Identity;
+	[Sync( SyncFlags.FromHost )] public Rotation LookTilt { get; set; } = Rotation.Identity;    // what CalcView adds to the view's angles
 	[Sync( SyncFlags.FromHost )] public bool LookHide { get; set; }                         // ply:DrawViewModel( false )
 	[Sync( SyncFlags.FromHost )] public bool LookCross { get; set; } = true;                // SWEP.DrawCrosshair
 	[Sync( SyncFlags.FromHost )] public float LookTurn { get; set; } = 1f;                  // AdjustMouseSensitivity
@@ -78,7 +82,9 @@ public sealed class LuaSwep : BaseSandboxWeapon
 	/// <summary>The sights' zoom. The game calls this for the weapon in the local player's hands, once the view is set up.</summary>
 	public override void OnCameraSetup( Player player, CameraComponent camera )
 	{
-		if ( FirstPerson ) camera.FieldOfView = GmcSight.Zoomed( camera.FieldOfView, GmcLooks.Of( this ).Aim );
+		if ( !FirstPerson ) return;
+		camera.FieldOfView = GmcSight.Zoomed( camera.FieldOfView, GmcLooks.Of( this ).Aim );
+		if ( LookTilt != Rotation.Identity ) camera.WorldRotation = camera.WorldRotation * LookTilt;
 	}
 
 	// SWEP.DrawCrosshair = false: the game leaves the crosshair out. (Scripts can't override DrawHud: Painter is unavailable.)
@@ -94,6 +100,16 @@ public sealed class LuaSwep : BaseSandboxWeapon
 		if ( inst is null ) GmcWeapons.ApplyEngineAmmo( this );
 		else GmcSwep.Update( this );
 		if ( Owner is not null && Owner.IsValid() && !Owner.IsProxy && Owner.GetComponent<PlayerInventory>()?.ActiveWeapon == this ) GmcLooks.Screen( this, Owner.Controller, FirstPerson );
+	}
+
+	/// <summary>Lua's own drawing of the view model, once the camera and the engine's view model stand where they will be seen.</summary>
+	protected override void OnPreRender()
+	{
+		base.OnPreRender();
+		if ( Owner is null || !Owner.IsValid() || Owner.IsProxy || !Networking.IsHost ) return;
+		var inst = GmcSwep.Inst( this );
+		if ( inst?.Client is null || !inst.Deployed || !GmcSwep.DrawsView( inst ) ) return;
+		if ( FirstPerson && !LookHide ) GmcModels.Frame( this, inst, true ); else GmcModels.Hide();
 	}
 
 	protected override void OnDisabled()
@@ -164,6 +180,10 @@ public sealed class LuaSwep : BaseSandboxWeapon
 	[Rpc.Owner( NetFlags.HostOnly )]
 	public void NetView( string clip, string act ) => GmcLooks.Play( this, clip, act );
 
+	/// <summary>Plays a view-model sequence at any speed, from any point (GmcSwep.PlaySequence).</summary>
+	[Rpc.Owner( NetFlags.HostOnly )]
+	public void NetGraph( string clip, float cycle, float rate, float length ) => GmcLooks.PlayGraph( this, clip, cycle, rate, length );
+
 	/// <summary>ply:ViewPunch() for a guest.</summary>
 	[Rpc.Owner( NetFlags.HostOnly )]
 	public void NetPunch( Angles by ) => GmcSwep.Punch( by );
@@ -220,11 +240,14 @@ public static class GmcSwep
 		var ent = GmcWorld.Wrap( w.GameObject );
 		ent.ClassName = w.LuaClass;
 		ent.Swep = inst;
+		ent.Lib = null;
+		ent.Split = true;      // client code is sent to the client's instance ( LuaEntity.Seen )
 		inst.Ent = ent;
 		ent.Fields.RawSet( "Weapon", ent );      // GMod: SWEP.Weapon is the weapon itself
 		int pos = -1;
 		while ( ( pos = table.NextPosition( pos ) ) >= 0 ) ent.Fields.RawSet( table.KeyAt( pos ), table.ValueAt( pos ) );
 		ent.Fields.RawSet( "Weapon", ent );
+		GmcModels.AddDt( ent, env );
 		inst.HoldType = LuaOps.ToStringRaw( ent.Fields.RawGetStr( "HoldType" ) ?? "pistol" );
 		RefreshOwner( inst );
 		GmcWeapons.CallSwep( inst, "SetupDataTables", null );
@@ -289,9 +312,11 @@ public static class GmcSwep
 		bool guest = active && RemoteHeld( inst );
 		if ( guest ) Control( inst );        // the engine only runs OnControl on the holder's own machine
 		if ( active ) GmcSight.Update( inst, player );
+		if ( active ) SendGraph( inst );
 		if ( active ) PlayViewModelEvents( w, inst );
+		if ( guest && inst.Client is not null && DrawsView( inst ) ) GmcModels.Frame( w, inst, false );
 		// GMod calls SWEP:PreDrawViewModel( vm, weapon, ply ) every frame it draws the view model (skins, materials).
-		if ( active && ( guest || inst.Vm is not null && inst.Vm.IsValid() ) && inst.Ent.Fields.RawGetStr( "PreDrawViewModel" ) is not null )
+		if ( active && inst.Client is null && ( guest || inst.Vm is not null && inst.Vm.IsValid() ) && inst.Ent.Fields.RawGetStr( "PreDrawViewModel" ) is not null )
 		{
 			var holder = GmcWorld.Wrap( player.GameObject );
 			GmcWeapons.CallSwepArgs( inst, "PreDrawViewModel", new object[] { inst.Ent, GmcWeapons.ViewModelOf( inst.Env, holder, 0 ), inst.Ent, holder } );
@@ -305,6 +330,11 @@ public static class GmcSwep
 		VmKey( inst );
 		double now = Time.Now;
 		string clip;
+		if ( inst.Graph )
+		{
+			GraphEvents( w, inst );
+			return;
+		}
 		if ( RemoteHeld( inst ) )
 		{
 			// A guest's view model is on their machine: follow the sequence the host asked for.
@@ -322,9 +352,111 @@ public static class GmcSwep
 		double t = now - inst.VmClipStart;
 		while ( inst.VmClipNext < seq.Cycles.Count && seq.Cycles[inst.VmClipNext] * seq.Duration <= t )
 		{
-			GmcSound.Play( w.WorldPosition, w.GameObject, seq.Names[inst.VmClipNext] );
+			EventSound( w, inst, seq.Names[inst.VmClipNext] );
 			inst.VmClipNext++;
 		}
+	}
+
+	/// <summary>A sound event of the view model's sequence, unless SWEP:FireAnimationEvent says it is handled.</summary>
+	static void EventSound( LuaSwep w, GmcSwepInst inst, string name )
+	{
+		if ( GmcClient.Has( inst, "FireAnimationEvent" ) && LuaOps.Truthy( LuaOps.At( GmcClient.Call( inst, "FireAnimationEvent",
+			new object[] { inst.Client, new LuaVec( w.WorldPosition.x, w.WorldPosition.y, w.WorldPosition.z ), new LuaAng( 0, 0, 0 ), 5004.0, name } ), 0 ) ) ) return;
+		GmcSound.Play( w.WorldPosition, w.GameObject, name );
+	}
+
+	static void GraphEvents( LuaSwep w, GmcSwepInst inst )
+	{
+		if ( inst.VmSerial != inst.SeqSerial ) { inst.VmSerial = inst.SeqSerial; inst.VmClip = inst.SeqName; inst.VmClipNext = 0; }
+		var seq = inst.SeqRate <= 0 ? null : GmcSound.SeqSounds( inst.VmModelKey, inst.SeqName );
+		if ( seq is null ) return;
+		double at = Cycle( inst );
+		while ( inst.VmClipNext < seq.Cycles.Count && seq.Cycles[inst.VmClipNext] <= at )
+		{
+			EventSound( w, inst, seq.Names[inst.VmClipNext] );
+			inst.VmClipNext++;
+		}
+	}
+
+	// ---- sequences by name -------------------------------------------------------------------
+
+	/// <summary>Does the weapon draw anything of its own with its view model?</summary>
+	public static bool DrawsView( GmcSwepInst s ) => GmcClient.Has( s, "PreDrawViewModel" ) || GmcClient.Has( s, "ViewModelDrawn" ) || GmcClient.Has( s, "PostDrawViewModel" );
+
+	/// <summary>How far the view model's sequence has got, 0 to 1.</summary>
+	public static double Cycle( GmcSwepInst s ) =>
+		s.SeqDuration <= 0 ? 0 : Math.Clamp( s.SeqCycle0 + ( GmcApi.State.Now - s.SeqStart ) * s.SeqRate / s.SeqDuration, 0, 1 );
+
+	static void Started( GmcSwepInst s ) { s.SeqStart = GmcApi.State.Now; s.SeqRate = 1; s.SeqCycle0 = 0; s.SeqSerial++; }
+
+	/// <summary>
+	/// vm:SendViewModelMatchingSequence(). The mount plays the sequences that have an activity; the first one without turns
+	/// this weapon over to a graph of our own, which can play them all (GmcModels.GraphOf).
+	/// </summary>
+	public static void PlaySequence( GmcSwepInst s, string clip )
+	{
+		s.SeqName = clip.ToLowerInvariant();
+		s.SeqDuration = GmcWeapons.ClipLength( s, clip ) ?? 1;
+		s.SeqActivity = 0;
+		Started( s );
+		s.ByName = true;
+		var acts = GmcSound.VmActs( VmKey( s ) );
+		if ( !s.Graph && ( acts is null || !acts.ActOf.TryGetValue( s.SeqName, out var act ) || act == "-" ) ) ToGraph( s );
+		if ( s.Graph ) s.GraphDirty = true; else PlayView( s, clip, null );
+	}
+
+	/// <summary>Whether none of a view model's sequences has an activity (false when the packager's table lacks it).</summary>
+	public static bool NoActivities( string path )
+	{
+		if ( GmcSound.VmActs( path.Replace( '\\', '/' ).ToLowerInvariant() ) is not { } acts ) return false;
+		foreach ( var act in acts.ActOf.Values ) if ( act != "-" && act != "" ) return false;
+		return GmcModels.Skel( path ) is { } k && k.Clips.Count > 0;
+	}
+
+	/// <summary>The sequence such a model rests in: the shortest name with "idle", else any.</summary>
+	public static string RestClip( string path )
+	{
+		string best = null, any = null;
+		foreach ( var n in GmcModels.Skel( path ).Clips.Values )
+		{
+			any ??= n;
+			if ( n.ToLowerInvariant().Contains( "idle" ) && ( best is null || n.Length < best.Length ) ) best = n;
+		}
+		return best ?? any;
+	}
+
+	static void ToGraph( GmcSwepInst s )
+	{
+		if ( !s.Graph && s.SeqName != "" && GmcModels.ClipOf( GmcModels.Skel( VmKey( s ) ), s.SeqName ) is not null ) s.Graph = true;
+	}
+
+	/// <summary>vm:SetPlaybackRate(), from where the sequence is now.</summary>
+	public static void SetRate( GmcSwepInst s, double rate )
+	{
+		if ( State.Client || rate == s.SeqRate || !( rate > -1000 && rate < 1000 ) ) return;
+		s.SeqCycle0 = Cycle( s );
+		s.SeqStart = GmcApi.State.Now;
+		s.SeqRate = rate;
+		ToGraph( s );
+		s.GraphDirty = s.Graph;
+	}
+
+	public static void SetCycle( GmcSwepInst s, double cycle )
+	{
+		if ( State.Client || !( cycle >= 0 && cycle <= 1 ) || Math.Abs( cycle - Cycle( s ) ) < 0.001 ) return;
+		s.SeqCycle0 = cycle;
+		s.SeqStart = GmcApi.State.Now;
+		ToGraph( s );
+		s.GraphDirty = s.Graph;
+	}
+
+	/// <summary>Once a frame: the sequence, speed and place Lua settled on, for the machine that shows it.</summary>
+	static void SendGraph( GmcSwepInst s )
+	{
+		if ( !s.GraphDirty ) return;
+		s.GraphDirty = false;
+		if ( RemoteHeld( s ) ) s.Swep.NetGraph( s.SeqName, (float)Cycle( s ), (float)s.SeqRate, (float)s.SeqDuration );
+		else GmcLooks.PlayGraph( s.Swep, s.SeqName, (float)Cycle( s ), (float)s.SeqRate, (float)s.SeqDuration );
 	}
 
 	public static void Disabled( LuaSwep w )
@@ -363,6 +495,7 @@ public static class GmcSwep
 		{
 			inst.Latched1 = true;
 			inst.PrimaryCalls++;
+			GmcClient.Call( inst, "PrimaryAttack" );      // its shots and ammo are left to the server's run
 			GmcWeapons.CallSwep( inst, "PrimaryAttack", null );
 		}
 		if ( down2 && ( auto2 || !inst.Latched2 ) && now >= inst.Next2 )
@@ -460,7 +593,7 @@ public static class GmcSwep
 			for ( int pos = g.NextPosition( -1 ); pos >= 0; pos = g.NextPosition( pos ) )
 				if ( g.KeyAt( pos ) is string k && k.StartsWith( "ACT_" ) && g.ValueAt( pos ) is double d ) names[(int)d] = k;
 		}
-		inst.SeqStart = GmcApi.State.Now;
+		Started( inst );
 		if ( !names.TryGetValue( act, out var name ) ) { inst.SeqDuration = 1; return 0; }
 		if ( State.LogAnims && State.AnimLog.Count < 400 ) State.AnimLog.Add( name );
 
@@ -476,6 +609,11 @@ public static class GmcSwep
 		inst.SeqActivity = act;
 		Gesture( inst, name );
 
+		if ( inst.Graph )
+		{
+			if ( pick is not null ) { inst.ByName = true; inst.GraphDirty = true; return length; }
+			inst.Graph = false; inst.GraphDirty = false;       // only the mount has something for this one
+		}
 		if ( name == "ACT_VM_IDLE" )
 		{
 			// The mount returns to idle by itself after its own clips; after a clip we played by name, play idle by name too.
@@ -587,6 +725,9 @@ public static class GmcSwep
 
 	// ---- the spawn menu --------------------------------------------------------------------
 
+	/// <summary>How many weapon slot files there are.</summary>
+	public static readonly int Slots = 800;
+
 	public static string SlotPath( int i ) => "gmodcompat/slots/weapon_" + i.ToString( "D3" ) + ".sent";
 
 	/// <summary>
@@ -620,13 +761,13 @@ public static class GmcSwep
 		{
 			State.Titles[cls] = TitleOf( all, clientAll, cls );
 			var entry = all.RawGetStr( cls ) as LuaTable;
-			if ( entry is null || !LuaOps.Truthy( entry.RawGetStr( "Spawnable" ) ) || n >= 400 ) continue;   // slots 000-099 point at numbered prefabs, 100-399 at lua_swep.prefab (OnSpawn gives the class either way)
-			n++;
+			if ( entry is null || !LuaOps.Truthy( entry.RawGetStr( "Spawnable" ) ) || ++n > Slots ) continue;   // slots 000-099 point at numbered prefabs, the others at lua_swep.prefab (OnSpawn gives the class either way)
 			var swep = get is null ? null : LuaOps.Call1( get, cls ) as LuaTable;
 			icons.TryGetValue( cls.ToLowerInvariant(), out var icon );
 			GmcMenu.Row( into, "W", cls, State.Titles[cls], GmcSpawnMenu.FolderOf( folders, cls ),
 				GmcSpawnMenu.Str( swep, "IconOverride" ), icon ?? "", GmcSpawnMenu.Str( swep, "WorldModel" ) );
 		}
+		if ( n > Slots ) GmcState.Box.Errors.Add( n + " weapons, but the spawn menu has " + Slots + " places: " + ( n - Slots ) + " are left out" );
 	}
 
 	/// <summary>Fills the pre-made slot resources from the rows (class, title, folder, icon override, icon, world model).</summary>
@@ -635,7 +776,7 @@ public static class GmcSwep
 		State.ClassBySlot.Clear();
 		var known = GmcState.Box.MenuRows;
 		known.Clear();
-		for ( int i = 0; i < rows.Count && i < 400; i++ )
+		for ( int i = 0; i < rows.Count && i < Slots; i++ )
 		{
 			var path = SlotPath( i );
 			var slot = GameResource.Load<ScriptedEntity>( path );
@@ -652,7 +793,7 @@ public static class GmcSwep
 			if ( !Networking.IsHost ) State.Titles[rows[i][1]] = rows[i][2];
 		}
 		// Slots a bigger earlier run filled must not stay behind in an addon's folder.
-		for ( int i = rows.Count; i < 400; i++ )
+		for ( int i = rows.Count; i < Slots; i++ )
 		{
 			var slot = GameResource.Load<ScriptedEntity>( SlotPath( i ) );
 			if ( slot is null || slot.Developer ) continue;
@@ -956,9 +1097,12 @@ public static class GmcLooks
 		if ( w.LookFlip != flip ) w.LookFlip = flip;
 		float fov = LuaOps.ToNumberObj( c.RawGetStr( "ViewModelFOV" ) ) is double d && d > 0 ? (float)d : 62f;
 		if ( w.LookFov != fov ) w.LookFov = fov;
+		bool hands = LuaOps.Truthy( f.RawGetStr( "UseHands" ) );
+		if ( w.LookHands != hands ) w.LookHands = hands;
 		if ( w.LookSkin != inst.Skin ) w.LookSkin = inst.Skin;
 		if ( w.LookViewSkin != inst.VmSkin ) w.LookViewSkin = inst.VmSkin;
 		if ( w.LookViewBody != inst.VmBody ) w.LookViewBody = inst.VmBody;
+		if ( w.LookViewBody2 != inst.VmBody2 ) w.LookViewBody2 = inst.VmBody2;
 		var title = State.Titles.TryGetValue( inst.ClassName, out var t ) ? t : inst.ClassName;
 		if ( w.LookTitle != title ) w.LookTitle = title;
 	}
@@ -1042,9 +1186,9 @@ public static class GmcLooks
 	{
 		for ( int i = 0; i < model.BoneCount; i++ )
 		{
-			if ( !string.Equals( model.GetBoneName( i ), "ValveBiped.Bip01_R_Hand", StringComparison.OrdinalIgnoreCase ) ) continue;
+			if ( !string.Equals( model.GetBoneName( i ), "ValveBiped.Bip01_R_Hand", GmcK.NoCase ) ) continue;
 			var hand = new Transform( new Vector3( -4.1727f, 0.5011f, -1.2026f ), Rotation.FromRoll( 180f ) );
-			return hand.ToWorld( model.GetBoneTransform( i ).ToLocal( new Transform( Vector3.Zero, Rotation.Identity ) ) );
+			return hand.ToWorld( GmcCalls.Within( model.GetBoneTransform( i ), new Transform( Vector3.Zero, Rotation.Identity ) ) );
 		}
 		return new Transform( Vector3.Zero, Rotation.Identity );
 	}
@@ -1082,7 +1226,7 @@ public static class GmcLooks
 				if ( look.StockGo is null && GmcSwep.Missing( w.LookWorld ) && Stock( HoldOf( w.LookHold ) ) is { } stock )
 				{
 					look.StockGo = GameObject.Clone( stock, new CloneConfig { Parent = go, StartEnabled = true, Transform = new Transform( Vector3.Zero, Rotation.Identity ) } );
-					if ( look.StockGo is not null ) look.StockGo.NetworkMode = NetworkMode.Never;
+					if ( look.StockGo is not null ) look.StockGo.NetworkMode = GmcK.NoNet;
 					r.Model = null;               // what it showed before; asking for that again must fill it anew
 					look.WorldPath = null;
 				}
@@ -1104,13 +1248,13 @@ public static class GmcLooks
 	{
 		if ( part.MuzzleGameObject is null || !part.MuzzleGameObject.IsValid() ) return;
 		var at = r.GetAttachment( "muzzle" ) ?? r.GetAttachment( "muzzle_flash" ) ?? r.GetAttachment( "1" );   // "1": the first one, the muzzle in Source models
-		if ( at is not null ) part.MuzzleGameObject.WorldTransform = at.Value.WithScale( 1f );
+		if ( at is not null ) part.MuzzleGameObject.WorldTransform = GmcCalls.FullSize( at.Value );
 	}
 
 	// ---- view model ------------------------------------------------------------------------
 
 	/// <summary>SWEP.ViewModelFOV is horizontal at 4:3, Sandbox's at 16:9.</summary>
-	public static float Fov( float gmod ) => MathF.Atan( MathF.Tan( gmod.Clamp( 10f, 150f ) * MathF.PI / 360f ) * 4f / 3f ) * 360f / MathF.PI;
+	public static float Fov( float gmod ) => MathF.Atan( MathF.Tan( gmod.Clamp( 10f, 150f ) * GmcK.PiF / 360f ) * 4f / 3f ) * 360f / GmcK.PiF;
 
 	/// <summary>
 	/// The first-person model, which the engine spawns for the holder only. Its root is Sandbox's own ViewModel component,
@@ -1120,12 +1264,12 @@ public static class GmcLooks
 	{
 		var go = w.ViewModel;
 		if ( go is null || !go.IsValid() ) { look.ViewGo = null; look.Vm = null; look.VmObject = null; return; }
-		if ( look.ViewGo != go ) { look.ViewGo = go; look.ViewPath = null; look.ViewSkin = -1; look.ViewBody = 0; look.Vm = null; look.VmObject = null; look.ViewFallback = false; }
+		if ( look.ViewGo != go ) { look.ViewGo = go; look.ViewPath = null; look.ViewSkin = -1; look.ViewBody = 0; look.ViewBody2 = 0; look.GraphShown = null; look.Vm = null; look.VmObject = null; look.ViewFallback = false; }
 		var root = go.GetComponent<ViewModel>( true );
 		var r = root?.Renderer;
 		if ( r is null || !r.IsValid() ) return;
 		// Source narrows the view model's field of view by as many degrees as the player's.
-		float fov = Fov( w.LookFov - ( 75f - look.Aim ) );
+		float fov = w.LookViewFov > 0f ? w.LookViewFov : Fov( w.LookFov - ( 75f - look.Aim ) );
 		if ( root.FieldOfView != fov ) root.FieldOfView = fov;
 
 		if ( look.ViewPath != w.LookView )
@@ -1134,7 +1278,7 @@ public static class GmcLooks
 			if ( model is not null && model.BoneCount > 0 )
 			{
 				look.ViewPath = w.LookView;          // set first: a failure below must not repeat every frame
-				look.ViewSkin = -1; look.ViewBody = 0;
+				look.ViewSkin = -1; look.ViewBody = 0; look.ViewBody2 = 0; look.GraphShown = null; look.Dressed = null;
 				look.ViewFallback = false;
 				look.VmObject = r.GameObject;
 				try
@@ -1151,7 +1295,9 @@ public static class GmcLooks
 					// still. This adds every sequence with an activity, and must be set before the first update builds it.
 					vm.AdditionalActivityPrefix = "ACT_";
 					look.Vm = vm;
-					vm.OnDeploy();
+					// A model whose sequences have no activities: the mount finds nothing to play in it, not even an idle.
+					if ( look.GraphClip is null && GmcSwep.NoActivities( w.LookView ) ) look.GraphClip = GmcSwep.RestClip( w.LookView );
+					if ( look.GraphClip is not null ) vm.Enabled = false; else vm.OnDeploy();
 					if ( look.WaitClip is not null && Time.Now - look.WaitFrom < 1f ) PlayOn( look, look.WaitClip, look.WaitAct );
 					look.WaitClip = null;
 				}
@@ -1172,9 +1318,40 @@ public static class GmcLooks
 		}
 		if ( look.ViewSkin != w.LookViewSkin && look.Vm is not null ) { look.ViewSkin = w.LookViewSkin; GmcWeapons.ApplySkin( r, w.LookViewSkin ); }
 		if ( look.ViewBody != w.LookViewBody && look.Vm is not null ) { look.ViewBody = w.LookViewBody; GmcWeapons.ApplyBody( r, w.LookViewBody ); }
+		if ( look.ViewBody2 != w.LookViewBody2 && look.Vm is not null ) { look.ViewBody2 = w.LookViewBody2; GmcWeapons.ApplyBody( r, w.LookViewBody2, 8 ); }
+		if ( look.GraphClip is not null && look.Vm is not null ) ShowGraph( w, look, r );
+		Hands( w, look, r );
 		Sights( w, look, go, root, r );
 		var at = r.GetAttachment( "1" ) ?? r.GetAttachment( "muzzle" );
-		if ( at is not null && root.MuzzleGameObject.IsValid() ) root.MuzzleGameObject.WorldTransform = at.Value.WithScale( 1f );
+		if ( at is not null && root.MuzzleGameObject.IsValid() ) root.MuzzleGameObject.WorldTransform = GmcCalls.FullSize( at.Value );
+	}
+
+	const string ArmsModel = "models/weapons/c_arms_citizen.mdl";
+
+	/// <summary>SWEP.UseHands: GMod puts the player's arms on such a view model, which has their bones but no arms.</summary>
+	static void Hands( LuaSwep w, GmcLook look, SkinnedModelRenderer r )
+	{
+		if ( !w.LookHands || look.Vm is null )
+		{
+			if ( look.Hands is not null && look.Hands.IsValid() ) look.Hands.GameObject.Destroy();
+			look.Hands = null;
+			return;
+		}
+		if ( look.Hands is null || !look.Hands.IsValid() || look.Hands.GameObject.Parent != r.GameObject )
+		{
+			if ( look.Hands is not null && look.Hands.IsValid() ) look.Hands.GameObject.Destroy();
+			look.Hands = null;
+			if ( GmcSwep.GetModel( ArmsModel ) is not { } arms ) return;
+			var go = new GameObject( r.GameObject, true, "gmod_hands" );
+			go.NetworkMode = GmcK.NoNet;
+			look.Hands = go.Components.Create<SkinnedModelRenderer>();
+			look.Hands.CreateAttachments = false;
+			look.Hands.Model = arms;
+			look.Hands.BoneMergeTarget = r;
+		}
+		if ( look.Hands.RenderType != r.RenderType ) look.Hands.RenderType = r.RenderType;
+		look.Hands.RenderOptions.Overlay = r.RenderOptions.Overlay;
+		look.Hands.RenderOptions.Game = r.RenderOptions.Game;
 	}
 
 	/// <summary>The host's values as they are; on a guest they arrive a few times a second, so they are eased.</summary>
@@ -1210,8 +1387,9 @@ public static class GmcLooks
 		float s = root.WorldScale.x;
 		if ( s < 0.01f ) s = 1f;
 		// The engine frames the gun at 60 to 120 degrees only. Zoomed in, Source's is far narrower: the depth takes the rest.
-		float k = MathF.Tan( root.FieldOfView * MathF.PI / 360f ) / MathF.Tan( root.FieldOfView.Clamp( 60f, 120f ) * MathF.PI / 360f );
+		float k = MathF.Tan( root.FieldOfView * GmcK.PiF / 360f ) / MathF.Tan( root.FieldOfView.Clamp( 60f, 120f ) * GmcK.PiF / 360f );
 		float scale = s;
+		look.DepthS = s; look.DepthK = k;
 		s *= k;
 		var forward = rot.Forward; var up = rot.Up;
 		forward = new Vector3( forward.x * s, forward.y, forward.z );
@@ -1219,6 +1397,20 @@ public static class GmcLooks
 		r.LocalPosition = pos.WithX( pos.x * k );
 		r.LocalRotation = Rotation.LookAt( forward, up );
 		r.LocalScale = new Vector3( forward.Length / scale, w.LookFlip ? -1f : 1f, 1f );
+	}
+
+	/// <summary>
+	/// Puts another model where it belongs beside the view model: pos and rot are relative to the eye, as Source would draw
+	/// it; the engine's stretched depth (see Sights) is applied to it like to the gun.
+	/// </summary>
+	public static void PlaceInView( GmcLook look, GameObject go, Vector3 pos, Rotation rot, Vector3 scale )
+	{
+		float d = look.DepthS * look.DepthK;
+		var f = rot.Forward; var l = rot.Left; var u = rot.Up;
+		f = new Vector3( f.x * d, f.y, f.z ); l = new Vector3( l.x * d, l.y, l.z ); u = new Vector3( u.x * d, u.y, u.z );
+		go.LocalPosition = new Vector3( pos.x * look.DepthK, pos.y, pos.z );
+		go.LocalRotation = Rotation.LookAt( f, u );
+		go.LocalScale = new Vector3( f.Length / look.DepthS * scale.x, l.Length * scale.y, u.Length * scale.z );
 	}
 
 	/// <summary>For the weapon in this machine's player's hands: shows what its DrawHUD drew, and slows turning while zoomed in.</summary>
@@ -1255,8 +1447,36 @@ public static class GmcLooks
 	public static void Play( LuaSwep w, string clip, string act )
 	{
 		var look = Of( w );
+		if ( look.GraphClip is not null )
+		{
+			// Back to the mount's own graph, which is only made together with the model.
+			look.GraphClip = null;
+			look.ViewPath = null; look.Vm = null;
+		}
 		if ( look.Vm is not null && look.Vm.IsValid() ) { PlayOn( look, clip, act ); return; }
 		look.WaitClip = clip ?? ""; look.WaitAct = act; look.WaitFrom = Time.Now;       // the model isn't there yet (just drawn)
+	}
+
+	public static void PlayGraph( LuaSwep w, string clip, float cycle, float rate, float length )
+	{
+		var look = Of( w );
+		look.GraphClip = clip; look.GraphStart = Time.Now; look.GraphCycle = cycle; look.GraphRate = rate; look.GraphLength = MathF.Max( 0.001f, length );
+		look.WaitClip = null;
+	}
+
+	/// <summary>Every frame while a weapon's sequences run on our own graph: the mount's component rests, and the time is ours to set.</summary>
+	static void ShowGraph( LuaSwep w, GmcLook look, SkinnedModelRenderer r )
+	{
+		if ( look.GraphShown != look.GraphClip )
+		{
+			var g = GmcModels.GraphOf( GmcModels.Skel( w.LookView ), look.GraphClip );
+			if ( g is null ) return;
+			if ( look.Vm.Enabled ) look.Vm.Enabled = false;
+			look.GraphShown = look.GraphClip;
+			r.UseAnimGraph = true;
+			r.Animation.Graph = g;
+		}
+		r.Animation.Parameters.Set( "time", ( look.GraphCycle + ( Time.Now - look.GraphStart ) * look.GraphRate / look.GraphLength ).Clamp( 0f, 1f ) );
 	}
 
 	static void PlayOn( GmcLook look, string clip, string act )
@@ -1298,7 +1518,7 @@ public static class GmcFx
 		if ( ( end - start ).Length < 64f ) return;
 		var go = GameObject.Clone( "prefabs/effects/default_tracer.prefab", new Transform( start, Rotation.LookAt( ( end - start ).Normal ) ) );
 		if ( go is null ) return;
-		go.NetworkMode = NetworkMode.Never;
+		go.NetworkMode = GmcK.NoNet;
 		var t = go.Components.Get<TracerEffect>( true );
 		if ( t is not null ) t.EndPoint = end;
 	}
@@ -1306,7 +1526,7 @@ public static class GmcFx
 	public static void Muzzle( Vector3 at, Rotation rot )
 	{
 		var go = GameObject.Clone( "prefabs/effects/default_muzzleflash.prefab", new Transform( at, rot ) );
-		if ( go is not null ) go.NetworkMode = NetworkMode.Never;
+		if ( go is not null ) go.NetworkMode = GmcK.NoNet;
 	}
 
 	/// <summary>The hit surface's bullet impact and decal prefabs (falling back to its base surfaces).</summary>
@@ -1329,14 +1549,14 @@ public static class GmcFx
 		if ( impact is not null )
 		{
 			var fx = impact.Clone( new Transform( r.HitPosition, rot ) );
-			if ( fx is not null ) fx.NetworkMode = NetworkMode.Never;
+			if ( fx is not null ) fx.NetworkMode = GmcK.NoNet;
 		}
 		if ( decal is not null )
 		{
 			var d = decal.Clone( new Transform( r.HitPosition, rot ) );
 			if ( d is not null )
 			{
-				d.NetworkMode = NetworkMode.Never;
+				d.NetworkMode = GmcK.NoNet;
 				if ( r.GameObject is not null && r.GameObject.IsValid() ) d.SetParent( r.GameObject, true );
 			}
 		}

@@ -1,6 +1,7 @@
 """Unit tests for the addon packager (no game needed): file classification, packaging a fixture
 addon into a temporary data folder, the index the loader reads."""
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,12 @@ class SpawnIcons(unittest.TestCase):
         self.assertIsNone(ga.spawn_icon("materials/models/x.vmt", vmt))
 
 
+class ViewModels(unittest.TestCase):
+    def test_named_in_lua(self):
+        lua = b'SWEP.ViewModel = "models/weapons/Gun.mdl"\nSWEP.WorldModel = "models/weapons/w_gun.mdl"\nlocal t = { ViewModel = \'models\\\\b.mdl\' }'
+        self.assertEqual(ga.view_models_named(lua), {"models/weapons/gun.mdl", "models/b.mdl"})
+
+
 class HudMaterials(unittest.TestCase):
     def test_texture_and_flags(self):
         vmt = b'"UnlitTwoTexture"\r\n{\r\n\t"$baseTexture" "Scope\\dot"\r\n\t"$additive" "1"\r\n\t$vertexcolor 1\r\n}'
@@ -60,6 +67,13 @@ class HudMaterials(unittest.TestCase):
         self.assertEqual(ga.hud_material("materials/scope/lens.vmt", plain), ("scope/lens", "materials/scope/lens.vtf", ""))
         self.assertIsNone(ga.hud_material("materials/models/gun/body.vmt", vmt))
         self.assertIsNone(ga.hud_material("materials/scope/none.vmt", b"UnlitGeneric {}"))
+
+    def test_glass(self):
+        vmt = b'VertexLitGeneric\n{\n"$basetexture" "models/gun/Glass"\n"$translucent" 1\n"$basemapalphaenvmapmask" "1"\n}'
+        self.assertEqual(ga.glass_material("materials/models/gun/lens.vmt", vmt), ("models/gun/lens", "materials/models/gun/glass.vtf", "g"))
+        self.assertIsNone(ga.glass_material("materials/scope/lens.vmt", vmt))
+        self.assertIsNone(ga.glass_material("materials/models/gun/lens.vmt", vmt.replace(b'"$translucent"', b'// "$translucent"')))
+        self.assertIsNone(ga.glass_material("materials/models/gun/lens.vmt", vmt.replace(b'"$basemapalphaenvmapmask" "1"', b"")))
 
     def test_text(self):
         self.assertEqual(ga.materials_text({"b": ("materials/b.vtf", ""), "a": ("materials/a.vtf", "v")}),
@@ -122,6 +136,26 @@ class Package(unittest.TestCase):
             ga.remove_addons(["123"], d, log=lambda *_: None)
             self.assertFalse(os.path.exists(os.path.join(ga.root_dir(d), "addons", "123")))
             self.assertEqual(ga.load_manifest(d)["addons"], [])
+
+
+class PickerNotice(unittest.TestCase):
+    """The game reads each addon's picker version straight out of addons.json's text (loader/PickerNotice.csx)."""
+
+    def test_layout_the_game_looks_for(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = ga.load_manifest(d)
+            m["addons"] = [{"id": "1", "title": 'x\n   "translator": "0.0.1"', "enabled": False, "translator": "0.1.4", "files": []}]
+            ga.save_manifest(m, d)
+            with open(os.path.join(ga.root_dir(d), "addons.json"), encoding="utf-8") as f:
+                text = f.read()
+        self.assertEqual(text.count('\n   "translator": "'), 1)
+        self.assertLess(text.index('\n   "enabled": false'), text.index('\n   "translator": "0.1.4"'))
+
+    def test_this_picker_is_new_enough(self):
+        path = os.path.join(ROOT, "sbox", "gmod_compat", "Assets", "gmodcompat", "loader", "PickerNotice.csx")
+        with open(path, encoding="utf-8") as f:
+            needed = re.search(r'string Needed = "([\d.]+)"', f.read()).group(1)
+        self.assertLessEqual([int(x) for x in needed.split(".")], [int(x) for x in ga.TRANSLATOR_VERSION.split(".")])
 
 
 if __name__ == "__main__":

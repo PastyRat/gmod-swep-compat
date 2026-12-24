@@ -153,7 +153,7 @@ public sealed class GmcJsonReader
 		if ( _keepKeys || s.Length < 7 ) return s;
 		bool vec = s[0] == '[' && s[s.Length - 1] == ']', ang = s[0] == '{' && s[s.Length - 1] == '}';
 		if ( !vec && !ang ) return s;
-		var p = s.Substring( 1, s.Length - 2 ).Split( ' ', StringSplitOptions.RemoveEmptyEntries );
+		var p = s.Substring( 1, s.Length - 2 ).Split( ' ', GmcK.NoEmpty );
 		if ( p.Length != 3 ) return s;
 		var n = new double[3];
 		for ( int i = 0; i < 3; i++ )
@@ -256,7 +256,7 @@ public static class GmcUtil
 	{
 		var util = (LuaTable)env.G.RawGetStr( "util" );
 		string[] un = { "TableToJSON", "JSONToTable", "GetSurfacePropName", "GetSurfaceIndex", "IsValidModel", "IsValidProp", "IsValidRagdoll", "SharedRandom", "DistanceToLine",
-			"IntersectRayWithPlane", "IntersectRayWithOBB", "KeyValuesToTable", "GetPixelVisibleHandle", "PixelVisible", "Compress", "Decompress" };
+			"IntersectRayWithPlane", "IntersectRayWithOBB", "KeyValuesToTable", "GetPixelVisibleHandle", "PixelVisible", "Compress", "Decompress", "Base64Encode", "Base64Decode" };
 		for ( int i = 0; i < un.Length; i++ ) util.RawSet( un[i], new GmcNative( env, 900 + i, un[i] ) );
 		var game = env.G.RawGetStr( "game" ) as LuaTable;
 		if ( game is null ) { game = new LuaTable(); env.G.RawSet( "game", game ); }
@@ -422,7 +422,7 @@ public static class GmcUtil
 		if ( GmcWeapons.State.Models.ContainsKey( path ) ) return true;
 		var mount = Sandbox.Mounting.Directory.Get( "gmod" );
 		// Before the mount has its file list nothing can be ruled out.
-		if ( mount is null || !mount.IsMounted || !mount.IsIndexed ) return name.EndsWith( ".mdl", StringComparison.OrdinalIgnoreCase );
+		if ( mount is null || !mount.IsMounted || !mount.IsIndexed ) return name.EndsWith( ".mdl", GmcK.NoCase );
 		return mount.GetByPath( path ) is not null;
 	}
 
@@ -516,14 +516,29 @@ public static class GmcUtil
 				if ( cam is null ) return R( 0.0 );
 				var to = V3( GmcMath.Vec( a, 0 ) );
 				if ( Vector3.Dot( ( to - cam.WorldPosition ).Normal, cam.WorldRotation.Forward ) <= 0f ) return R( 0.0 );
-				var r = Game.ActiveScene.Trace.Ray( cam.WorldPosition, to ).WithTag( "world" ).Run();
+				var r = GmcCalls.WorldHit( cam.WorldPosition, to );
 				return R( r.Hit && ( r.HitPosition - to ).Length > Math.Max( 1.0, GmcMath.Num( a, 1, 0 ) ) ? 0.0 : 1.0 );
 			}
 			case 914: return R( Packed + Str( a, 0 ) );
 			case 915:
 			{
 				var data = Str( a, 0 );
-				return R( data.StartsWith( Packed, StringComparison.Ordinal ) ? data.Substring( Packed.Length ) : null );
+				return R( data.StartsWith( Packed, GmcK.Exact ) ? data.Substring( Packed.Length ) : null );
+			}
+			case 916:
+			{
+				var plain = Str( a, 0 );
+				var bytes = new byte[plain.Length];
+				for ( int i = 0; i < bytes.Length; i++ ) bytes[i] = (byte)plain[i];
+				return R( Convert.ToBase64String( bytes ) );
+			}
+			case 917:
+			{
+				byte[] bytes;
+				try { bytes = Convert.FromBase64String( Str( a, 0 ).Trim() ); } catch ( FormatException ) { return R( null ); }
+				var sb = new System.Text.StringBuilder( bytes.Length );
+				for ( int i = 0; i < bytes.Length; i++ ) sb.Append( (char)bytes[i] );
+				return R( sb.ToString() );
 			}
 			case 920:
 			{

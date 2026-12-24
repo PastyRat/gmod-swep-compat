@@ -25,7 +25,7 @@ public sealed class GmcEnvApi
 {
 	public readonly List<GmcTimer> Timers = new();
 	public readonly Dictionary<string, GmcTimer> Named = new();
-	public readonly Dictionary<string, LuaTable> ConVars = new();
+	public readonly Dictionary<string, LuaTable> ConVars = new( StringComparer.OrdinalIgnoreCase );      // Source console names ignore case
 	public readonly HashSet<string> Warned = new();
 	public readonly List<string> Unsupported = new();     // names of stubs that were called
 	public int ThinkErrors;
@@ -42,6 +42,9 @@ public sealed class GmcCommand
 
 public sealed class GmcApiState
 {
+	public int Calls;                 // of API functions, for Watch
+	public double FrameFrom;          // when the frame's Lua began (Sys seconds)
+	public float FrameAt = -1f;       // the game time of that frame
 	public readonly List<GmcCommand> Commands = new();
 	public readonly Dictionary<LuaEnv, GmcEnvApi> Envs = new();
 	public bool MetaReady;
@@ -96,7 +99,7 @@ public static class GmcApi
 	// convars
 	public const int ConVarCreate = 180, ConVarGet = 181, CvGetInt = 182, CvGetFloat = 183, CvGetBool = 184, CvGetString = 185,
 		CvSetValue = 186, CvGetName = 187, CvGetDefault = 188, GetConVarNumber = 189, GetConVarString = 190,
-		RunConsoleCommandFn = 191, ConsoleCommandFn = 192, PlayerConCommandFn = 193;
+		RunConsoleCommandFn = 191, ConsoleCommandFn = 192, PlayerConCommandFn = 193, CvRevert = 194;
 
 	// ---- install ---------------------------------------------------------------------------
 
@@ -129,7 +132,7 @@ public static class GmcApi
 		int[] angI = { AngForward, AngRight, AngUp, AngNormalize, AngSet, AngZero, AngIsZero, AngUnpack, AngAddM, AngSubM, AngMulM, AngRotateAroundAxis, AngSetUnpacked };
 		for ( int i = 0; i < angM.Length; i++ ) F( AngMethods, env, angM[i], angI[i] );
 		F( AngMeta, env, "__index", AngIndex ); F( AngMeta, env, "__newindex", AngNewIndex ); F( AngMeta, env, "__add", AngAdd );
-		F( AngMeta, env, "__sub", AngSub ); F( AngMeta, env, "__mul", AngMul ); F( AngMeta, env, "__unm", AngUnm );
+		F( AngMeta, env, "__sub", AngSub ); F( AngMeta, env, "__mul", AngMul ); F( AngMeta, env, "__div", AngMul ); F( AngMeta, env, "__unm", AngUnm );
 		F( AngMeta, env, "__eq", AngEq ); F( AngMeta, env, "__tostring", AngToString );
 		AngMeta.RawSet( "MetaName", "Angle" );
 
@@ -218,7 +221,7 @@ public static class GmcApi
 		else if ( part == 2 ) InstallLibs( env );
 		else if ( part == 3 ) { GmcConstants.Install( env ); GmcActs.Install( env ); InstallConVars( env ); }
 		else if ( part == 4 ) GmcWorld.Install( env );
-		else if ( part == 5 ) GmcSound.Install( env );
+		else if ( part == 5 ) { GmcSound.Install( env ); GmcModels.Install( env ); }
 	}
 
 	static void InstallGlobals( LuaEnv env )
@@ -255,12 +258,13 @@ public static class GmcApi
 		// No other Source games are mounted: IsMounted( "cstrike" ) etc. are false.
 		F( engine, env, "GetGames", FileFindFn ); F( engine, env, "GetAddons", FileFindFn ); F( engine, env, "GetUserContent", FileFindFn );
 
-		string[] libs = { "util", "resource", "sound", "game" };
+		string[] libs = { "util", "resource", "sound", "game", "chat" };
 		string[][] libNames = {
-			new[] { "PrecacheSound", "PrecacheModel", "AddNetworkString", "PrecacheScene", "ScreenShake", "Decal", "DecalEx", "ParticleTracer", "ParticleTracerEx", "SpriteTrail", "ScreenShakeEx", "StartTrace", "BlastDamageInfo" },
+			new[] { "PrecacheSound", "PrecacheModel", "AddNetworkString", "PrecacheScene", "ScreenShake", "Decal", "DecalEx", "ParticleTracer", "ParticleTracerEx", "SpriteTrail", "ScreenShakeEx", "StartTrace", "GetSurfaceData" },
 			new[] { "AddFile", "AddWorkshop", "AddSingleFile" },
 			new[] { "Add", "AddSoundOverrides" },
-			new[] { "AddParticles", "AddDecal", "AddAmmoType", "SetGlobalState", "SetGlobalCounter", "SetTimeScale", "CleanUpMap", "BuildAmmoTypes", "LoadNextMap", "RemoveRagdolls", "KickID", "StopSound" } };
+			new[] { "AddParticles", "AddDecal", "AddAmmoType", "SetGlobalState", "SetGlobalCounter", "SetTimeScale", "CleanUpMap", "BuildAmmoTypes", "LoadNextMap", "RemoveRagdolls", "KickID", "StopSound" },
+			new[] { "AddText", "PlaySound", "Close" } };
 		for ( int li = 0; li < libs.Length; li++ )
 			foreach ( var n in libNames[li] ) F( Lib( env, libs[li] ), env, n, NoopFn );
 	}
@@ -286,6 +290,7 @@ public static class GmcApi
 		g.RawSet( "GM", gm );
 		foreach ( var n in StubLibs ) MakeStubLib( env, n );
 		GmcDraw.Install( env );
+		GmcRender.Install( env );
 		var file = (LuaTable)g.RawGetStr( "file" );
 		foreach ( var n in new[] { "Find", "Exists", "IsDir", "Read", "Size", "Time", "Write", "Append", "Delete", "CreateDir" } ) F( file, env, n, FileFindFn );
 		F( Lib( env, "util" ), env, "Effect", StubFn );
@@ -308,7 +313,7 @@ public static class GmcApi
 	static readonly string[] StubLibs = { "duplicator", "undo", "cleanup", "properties", "spawnmenu", "language", "killicon", "usermessage", "notification",
 		"surface", "draw", "render", "cam", "vgui", "input", "gui", "halo", "derma", "sql", "effects", "cvars", "concommand", "file", "http", "steamworks",
 		"system", "gamemode", "player_manager", "numpad", "widget", "cookie", "markup", "construct", "constraint", "saverestore", "debugoverlay", "physenv",
-		"navmesh", "ai", "ai_schedule", "ai_task", "motionsensor", "menu", "team" };
+		"navmesh", "ai", "ai_schedule", "ai_task", "motionsensor", "menu", "team", "gameevent" };
 
 	static void MakeStubLib( LuaEnv env, string name )
 	{
@@ -324,6 +329,18 @@ public static class GmcApi
 	// ---- dispatch --------------------------------------------------------------------------
 
 	static object[] R( object v ) => new object[] { v };
+
+	/// <summary>GMod stops Lua that never comes back ("Infinite Loop Detected!"); without this the whole game would hang.</summary>
+	public static void Watch()
+	{
+		State.Calls = 0;
+		double now = Sys.Elapsed.TotalSeconds;
+		// Lua can run before the loader has marked a new frame (after a script reload, for one).
+		if ( Time.Now != State.FrameAt ) { State.FrameAt = Time.Now; State.FrameFrom = now; return; }
+		if ( now - State.FrameFrom < 30 ) return;
+		State.FrameFrom = now;
+		throw new LuaError( "Infinite Loop Detected! (30 seconds in one frame)" );
+	}
 
 	/// <summary>An object whose every method is a logged no-op.</summary>
 	public static LuaTable StubObject( GmcNative f )
@@ -377,17 +394,17 @@ public static class GmcApi
 	{
 		switch ( id )
 		{
-			case VecNew:
+			case 1 /*VecNew*/:
 			{
 				if ( LuaOps.At( a, 0 ) is LuaVec c ) return R( c.Copy() );
 				if ( LuaOps.At( a, 0 ) is string s )
 				{
-					var p = s.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
+					var p = s.Split( ' ', GmcK.NoEmpty );
 					return R( new LuaVec( GmcMath.ParseAt( p, 0 ), GmcMath.ParseAt( p, 1 ), GmcMath.ParseAt( p, 2 ) ) );
 				}
 				return R( new LuaVec( GmcMath.Num( a, 0 ), GmcMath.Num( a, 1 ), GmcMath.Num( a, 2 ) ) );
 			}
-			case VecIndex:
+			case 2 /*VecIndex*/:
 			{
 				var v = (LuaVec)a[0];
 				var k = LuaOps.At( a, 1 );
@@ -401,7 +418,7 @@ public static class GmcApi
 				if ( k is double kd ) return R( kd == 1 ? v.X : kd == 2 ? v.Y : kd == 3 ? v.Z : null );
 				return R( null );
 			}
-			case VecNewIndex:
+			case 3 /*VecNewIndex*/:
 			{
 				var v = (LuaVec)a[0];
 				var k = LuaOps.At( a, 1 );
@@ -412,9 +429,9 @@ public static class GmcApi
 				else throw new LuaError( "attempt to set an unknown key on a Vector" );
 				return LuaOps.Empty;
 			}
-			case VecAdd: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( new LuaVec( x.X + y.X, x.Y + y.Y, x.Z + y.Z ) ); }
-			case VecSub: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( new LuaVec( x.X - y.X, x.Y - y.Y, x.Z - y.Z ) ); }
-			case VecMul:
+			case 4 /*VecAdd*/: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( new LuaVec( x.X + y.X, x.Y + y.Y, x.Z + y.Z ) ); }
+			case 5 /*VecSub*/: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( new LuaVec( x.X - y.X, x.Y - y.Y, x.Z - y.Z ) ); }
+			case 6 /*VecMul*/:
 			{
 				if ( a[0] is LuaVec x )
 				{
@@ -426,78 +443,78 @@ public static class GmcApi
 				double m = GmcMath.Num( a, 0 );
 				return R( new LuaVec( v.X * m, v.Y * m, v.Z * m ) );
 			}
-			case VecDiv:
+			case 7 /*VecDiv*/:
 			{
 				var x = GmcMath.Vec( a, 0 );
 				if ( LuaOps.At( a, 1 ) is LuaVec y ) return R( new LuaVec( x.X / y.X, x.Y / y.Y, x.Z / y.Z ) );
 				double n = GmcMath.Num( a, 1 );
 				return R( new LuaVec( x.X / n, x.Y / n, x.Z / n ) );
 			}
-			case VecUnm: { var x = GmcMath.Vec( a, 0 ); return R( new LuaVec( -x.X, -x.Y, -x.Z ) ); }
-			case VecEq:
+			case 8 /*VecUnm*/: { var x = GmcMath.Vec( a, 0 ); return R( new LuaVec( -x.X, -x.Y, -x.Z ) ); }
+			case 9 /*VecEq*/:
 			{
 				var x = (LuaVec)a[0]; var y = (LuaVec)a[1];
 				return R( LuaOps.Bool( x.X == y.X && x.Y == y.Y && x.Z == y.Z ) );
 			}
-			case VecToString: { var x = GmcMath.Vec( a, 0 ); return R( GmcMath.F( x.X ) + " " + GmcMath.F( x.Y ) + " " + GmcMath.F( x.Z ) ); }
-			case VecLength: { var x = GmcMath.Vec( a, 0 ); return R( Math.Sqrt( x.X * x.X + x.Y * x.Y + x.Z * x.Z ) ); }
-			case VecLengthSqr: { var x = GmcMath.Vec( a, 0 ); return R( x.X * x.X + x.Y * x.Y + x.Z * x.Z ); }
-			case VecLength2D: { var x = GmcMath.Vec( a, 0 ); return R( Math.Sqrt( x.X * x.X + x.Y * x.Y ) ); }
-			case VecLengthSqr2D: { var x = GmcMath.Vec( a, 0 ); return R( x.X * x.X + x.Y * x.Y ); }
-			case VecNormalize:
+			case 10 /*VecToString*/: { var x = GmcMath.Vec( a, 0 ); return R( GmcMath.F( x.X ) + " " + GmcMath.F( x.Y ) + " " + GmcMath.F( x.Z ) ); }
+			case 11 /*VecLength*/: { var x = GmcMath.Vec( a, 0 ); return R( Math.Sqrt( x.X * x.X + x.Y * x.Y + x.Z * x.Z ) ); }
+			case 12 /*VecLengthSqr*/: { var x = GmcMath.Vec( a, 0 ); return R( x.X * x.X + x.Y * x.Y + x.Z * x.Z ); }
+			case 13 /*VecLength2D*/: { var x = GmcMath.Vec( a, 0 ); return R( Math.Sqrt( x.X * x.X + x.Y * x.Y ) ); }
+			case 32 /*VecLengthSqr2D*/: { var x = GmcMath.Vec( a, 0 ); return R( x.X * x.X + x.Y * x.Y ); }
+			case 14 /*VecNormalize*/:
 			{
 				var x = GmcMath.Vec( a, 0 );
 				double l = Math.Sqrt( x.X * x.X + x.Y * x.Y + x.Z * x.Z );
 				if ( l > 0 ) { x.X /= l; x.Y /= l; x.Z /= l; } else { x.X = 0; x.Y = 0; x.Z = 0; }
 				return LuaOps.Empty;
 			}
-			case VecGetNormalized:
+			case 15 /*VecGetNormalized*/:
 			{
 				var x = GmcMath.Vec( a, 0 );
 				double l = Math.Sqrt( x.X * x.X + x.Y * x.Y + x.Z * x.Z );
 				return R( l > 0 ? new LuaVec( x.X / l, x.Y / l, x.Z / l ) : new LuaVec( 0, 0, 0 ) );
 			}
-			case VecDot: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( x.X * y.X + x.Y * y.Y + x.Z * y.Z ); }
-			case VecDot2D: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( x.X * y.X + x.Y * y.Y ); }
-			case VecCross:
+			case 16 /*VecDot*/: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( x.X * y.X + x.Y * y.Y + x.Z * y.Z ); }
+			case 31 /*VecDot2D*/: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); return R( x.X * y.X + x.Y * y.Y ); }
+			case 17 /*VecCross*/:
 			{
 				var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 );
 				return R( new LuaVec( x.Y * y.Z - x.Z * y.Y, x.Z * y.X - x.X * y.Z, x.X * y.Y - x.Y * y.X ) );
 			}
-			case VecDistance:
+			case 18 /*VecDistance*/:
 			{
 				var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 );
 				double dx = x.X - y.X, dy = x.Y - y.Y, dz = x.Z - y.Z;
 				return R( Math.Sqrt( dx * dx + dy * dy + dz * dz ) );
 			}
-			case VecDistance2D:
+			case 37 /*VecDistance2D*/:
 			{
 				var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 );
 				double dx = x.X - y.X, dy = x.Y - y.Y;
 				return R( Math.Sqrt( dx * dx + dy * dy ) );
 			}
-			case VecDistToSqr:
+			case 19 /*VecDistToSqr*/:
 			{
 				var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 );
 				double dx = x.X - y.X, dy = x.Y - y.Y, dz = x.Z - y.Z;
 				return R( dx * dx + dy * dy + dz * dz );
 			}
-			case VecSet: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); x.X = y.X; x.Y = y.Y; x.Z = y.Z; return LuaOps.Empty; }
-			case VecZero: { var x = GmcMath.Vec( a, 0 ); x.X = 0; x.Y = 0; x.Z = 0; return LuaOps.Empty; }
-			case VecIsZero: { var x = GmcMath.Vec( a, 0 ); return R( LuaOps.Bool( x.X == 0 && x.Y == 0 && x.Z == 0 ) ); }
-			case VecAngle: { var x = GmcMath.Vec( a, 0 ); return R( GmcMath.AngleOf( x.X, x.Y, x.Z ) ); }
-			case VecUnpack: { var x = GmcMath.Vec( a, 0 ); return new object[] { x.X, x.Y, x.Z }; }
-			case VecLerp:
+			case 20 /*VecSet*/: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); x.X = y.X; x.Y = y.Y; x.Z = y.Z; return LuaOps.Empty; }
+			case 21 /*VecZero*/: { var x = GmcMath.Vec( a, 0 ); x.X = 0; x.Y = 0; x.Z = 0; return LuaOps.Empty; }
+			case 22 /*VecIsZero*/: { var x = GmcMath.Vec( a, 0 ); return R( LuaOps.Bool( x.X == 0 && x.Y == 0 && x.Z == 0 ) ); }
+			case 23 /*VecAngle*/: { var x = GmcMath.Vec( a, 0 ); return R( GmcMath.AngleOf( x.X, x.Y, x.Z ) ); }
+			case 24 /*VecUnpack*/: { var x = GmcMath.Vec( a, 0 ); return new object[] { x.X, x.Y, x.Z }; }
+			case 25 /*VecLerp*/:
 			{
 				double t = GmcMath.Num( a, 1 );
 				var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 2 );
 				return R( new LuaVec( x.X + ( y.X - x.X ) * t, x.Y + ( y.Y - x.Y ) * t, x.Z + ( y.Z - x.Z ) * t ) );
 			}
-			case VecAddM: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); x.X += y.X; x.Y += y.Y; x.Z += y.Z; return LuaOps.Empty; }
-			case VecSubM: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); x.X -= y.X; x.Y -= y.Y; x.Z -= y.Z; return LuaOps.Empty; }
-			case VecMulM: { var x = GmcMath.Vec( a, 0 ); double n = GmcMath.Num( a, 1 ); x.X *= n; x.Y *= n; x.Z *= n; return LuaOps.Empty; }
-			case VecDivM: { var x = GmcMath.Vec( a, 0 ); double n = GmcMath.Num( a, 1 ); x.X /= n; x.Y /= n; x.Z /= n; return LuaOps.Empty; }
-			case VecRotate:
+			case 26 /*VecAddM*/: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); x.X += y.X; x.Y += y.Y; x.Z += y.Z; return LuaOps.Empty; }
+			case 27 /*VecSubM*/: { var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); x.X -= y.X; x.Y -= y.Y; x.Z -= y.Z; return LuaOps.Empty; }
+			case 28 /*VecMulM*/: { var x = GmcMath.Vec( a, 0 ); double n = GmcMath.Num( a, 1 ); x.X *= n; x.Y *= n; x.Z *= n; return LuaOps.Empty; }
+			case 29 /*VecDivM*/: { var x = GmcMath.Vec( a, 0 ); double n = GmcMath.Num( a, 1 ); x.X /= n; x.Y /= n; x.Z /= n; return LuaOps.Empty; }
+			case 30 /*VecRotate*/:
 			{
 				var x = GmcMath.Vec( a, 0 ); var an = GmcMath.Ang( a, 1 );
 				GmcMath.Forward( an, out var fx, out var fy, out var fz );
@@ -507,18 +524,18 @@ public static class GmcApi
 				x.X = nx; x.Y = ny; x.Z = nz;
 				return LuaOps.Empty;
 			}
-			case VecIsEqualTol:
+			case 33 /*VecIsEqualTol*/:
 			{
 				var x = GmcMath.Vec( a, 0 ); var y = GmcMath.Vec( a, 1 ); double tol = GmcMath.Num( a, 2 );
 				return R( LuaOps.Bool( Math.Abs( x.X - y.X ) <= tol && Math.Abs( x.Y - y.Y ) <= tol && Math.Abs( x.Z - y.Z ) <= tol ) );
 			}
-			case VecWithinAABox:
+			case 34 /*VecWithinAABox*/:
 			{
 				var x = GmcMath.Vec( a, 0 ); var lo = GmcMath.Vec( a, 1 ); var hi = GmcMath.Vec( a, 2 );
 				return R( LuaOps.Bool( x.X >= lo.X && x.X <= hi.X && x.Y >= lo.Y && x.Y <= hi.Y && x.Z >= lo.Z && x.Z <= hi.Z ) );
 			}
-			case VecSetUnpacked: { var x = GmcMath.Vec( a, 0 ); x.X = GmcMath.Num( a, 1 ); x.Y = GmcMath.Num( a, 2 ); x.Z = GmcMath.Num( a, 3 ); return LuaOps.Empty; }
-			case VecToColor: { var x = GmcMath.Vec( a, 0 ); return R( GmcMath.NewColor( x.X * 255, x.Y * 255, x.Z * 255, 255 ) ); }
+			case 35 /*VecSetUnpacked*/: { var x = GmcMath.Vec( a, 0 ); x.X = GmcMath.Num( a, 1 ); x.Y = GmcMath.Num( a, 2 ); x.Z = GmcMath.Num( a, 3 ); return LuaOps.Empty; }
+			case 36 /*VecToColor*/: { var x = GmcMath.Vec( a, 0 ); return R( GmcMath.NewColor( x.X * 255, x.Y * 255, x.Z * 255, 255 ) ); }
 		}
 		throw new LuaError( "unknown Vector function " + id );
 	}
@@ -529,35 +546,35 @@ public static class GmcApi
 	{
 		switch ( id )
 		{
-			case AngNew:
+			case 50 /*AngNew*/:
 			{
 				if ( LuaOps.At( a, 0 ) is LuaAng c ) return R( c.Copy() );
 				return R( new LuaAng( GmcMath.Num( a, 0 ), GmcMath.Num( a, 1 ), GmcMath.Num( a, 2 ) ) );
 			}
-			case AngIndex:
+			case 51 /*AngIndex*/:
 			{
 				var v = (LuaAng)a[0];
 				var k = LuaOps.At( a, 1 );
 				if ( k is string ks )
 				{
-					if ( ks == "p" || ks == "pitch" ) return R( v.P );
+					if ( ks == "p" || ks == "pitch" || ks == "x" ) return R( v.P );
 					if ( ks == "y" || ks == "yaw" ) return R( v.Y );
-					if ( ks == "r" || ks == "roll" ) return R( v.R );
+					if ( ks == "r" || ks == "roll" || ks == "z" ) return R( v.R );
 					return R( AngMethods.RawGetStr( ks ) );
 				}
 				if ( k is double kd ) return R( kd == 1 ? v.P : kd == 2 ? v.Y : kd == 3 ? v.R : null );
 				return R( null );
 			}
-			case AngNewIndex:
+			case 52 /*AngNewIndex*/:
 			{
 				var v = (LuaAng)a[0];
 				var k = LuaOps.At( a, 1 );
 				double x = GmcMath.Num( a, 2 );
 				if ( k is string ks )
 				{
-					if ( ks == "p" || ks == "pitch" ) { v.P = x; return LuaOps.Empty; }
+					if ( ks == "p" || ks == "pitch" || ks == "x" ) { v.P = x; return LuaOps.Empty; }
 					if ( ks == "y" || ks == "yaw" ) { v.Y = x; return LuaOps.Empty; }
-					if ( ks == "r" || ks == "roll" ) { v.R = x; return LuaOps.Empty; }
+					if ( ks == "r" || ks == "roll" || ks == "z" ) { v.R = x; return LuaOps.Empty; }
 				}
 				else if ( k is double kd )
 				{
@@ -567,48 +584,32 @@ public static class GmcApi
 				}
 				throw new LuaError( "attempt to set an unknown key on an Angle" );
 			}
-			case AngAdd: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); return R( new LuaAng( x.P + y.P, x.Y + y.Y, x.R + y.R ) ); }
-			case AngSub: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); return R( new LuaAng( x.P - y.P, x.Y - y.Y, x.R - y.R ) ); }
-			case AngMul:
+			case 53 /*AngAdd*/: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); return R( new LuaAng( x.P + y.P, x.Y + y.Y, x.R + y.R ) ); }
+			case 54 /*AngSub*/: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); return R( new LuaAng( x.P - y.P, x.Y - y.Y, x.R - y.R ) ); }
+			case 55 /*AngMul*/:
 			{
-				if ( a[0] is LuaAng x ) { double n = GmcMath.Num( a, 1 ); return R( new LuaAng( x.P * n, x.Y * n, x.R * n ) ); }
+				if ( a[0] is LuaAng x ) { double n = GmcMath.Num( a, 1 ); if ( f.FnName == "__div" ) n = 1 / n; return R( new LuaAng( x.P * n, x.Y * n, x.R * n ) ); }
 				var v = GmcMath.Ang( a, 1 ); double m = GmcMath.Num( a, 0 );
 				return R( new LuaAng( v.P * m, v.Y * m, v.R * m ) );
 			}
-			case AngUnm: { var x = GmcMath.Ang( a, 0 ); return R( new LuaAng( -x.P, -x.Y, -x.R ) ); }
-			case AngEq: { var x = (LuaAng)a[0]; var y = (LuaAng)a[1]; return R( LuaOps.Bool( x.P == y.P && x.Y == y.Y && x.R == y.R ) ); }
-			case AngToString: { var x = GmcMath.Ang( a, 0 ); return R( GmcMath.F( x.P ) + " " + GmcMath.F( x.Y ) + " " + GmcMath.F( x.R ) ); }
-			case AngForward: { GmcMath.Forward( GmcMath.Ang( a, 0 ), out var x, out var y, out var z ); return R( new LuaVec( x, y, z ) ); }
-			case AngRight: { GmcMath.Right( GmcMath.Ang( a, 0 ), out var x, out var y, out var z ); return R( new LuaVec( x, y, z ) ); }
-			case AngUp: { GmcMath.Up( GmcMath.Ang( a, 0 ), out var x, out var y, out var z ); return R( new LuaVec( x, y, z ) ); }
-			case AngNormalize: { var x = GmcMath.Ang( a, 0 ); x.P = GmcMath.NormAngle( x.P ); x.Y = GmcMath.NormAngle( x.Y ); x.R = GmcMath.NormAngle( x.R ); return LuaOps.Empty; }
-			case AngSet: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); x.P = y.P; x.Y = y.Y; x.R = y.R; return LuaOps.Empty; }
-			case AngZero: { var x = GmcMath.Ang( a, 0 ); x.P = 0; x.Y = 0; x.R = 0; return LuaOps.Empty; }
-			case AngIsZero: { var x = GmcMath.Ang( a, 0 ); return R( LuaOps.Bool( x.P == 0 && x.Y == 0 && x.R == 0 ) ); }
-			case AngUnpack: { var x = GmcMath.Ang( a, 0 ); return new object[] { x.P, x.Y, x.R }; }
-			case AngAddM: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); x.P += y.P; x.Y += y.Y; x.R += y.R; return LuaOps.Empty; }
-			case AngSubM: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); x.P -= y.P; x.Y -= y.Y; x.R -= y.R; return LuaOps.Empty; }
-			case AngMulM: { var x = GmcMath.Ang( a, 0 ); double n = GmcMath.Num( a, 1 ); x.P *= n; x.Y *= n; x.R *= n; return LuaOps.Empty; }
-			case AngSetUnpacked: { var x = GmcMath.Ang( a, 0 ); x.P = GmcMath.Num( a, 1 ); x.Y = GmcMath.Num( a, 2 ); x.R = GmcMath.Num( a, 3 ); return LuaOps.Empty; }
-			case AngRotateAroundAxis:
+			case 71 /*AngUnm*/: { var x = GmcMath.Ang( a, 0 ); return R( new LuaAng( -x.P, -x.Y, -x.R ) ); }
+			case 56 /*AngEq*/: { var x = (LuaAng)a[0]; var y = (LuaAng)a[1]; return R( LuaOps.Bool( x.P == y.P && x.Y == y.Y && x.R == y.R ) ); }
+			case 57 /*AngToString*/: { var x = GmcMath.Ang( a, 0 ); return R( GmcMath.F( x.P ) + " " + GmcMath.F( x.Y ) + " " + GmcMath.F( x.R ) ); }
+			case 58 /*AngForward*/: { GmcMath.Forward( GmcMath.Ang( a, 0 ), out var x, out var y, out var z ); return R( new LuaVec( x, y, z ) ); }
+			case 59 /*AngRight*/: { GmcMath.Right( GmcMath.Ang( a, 0 ), out var x, out var y, out var z ); return R( new LuaVec( x, y, z ) ); }
+			case 60 /*AngUp*/: { GmcMath.Up( GmcMath.Ang( a, 0 ), out var x, out var y, out var z ); return R( new LuaVec( x, y, z ) ); }
+			case 61 /*AngNormalize*/: { var x = GmcMath.Ang( a, 0 ); x.P = GmcMath.NormAngle( x.P ); x.Y = GmcMath.NormAngle( x.Y ); x.R = GmcMath.NormAngle( x.R ); return LuaOps.Empty; }
+			case 62 /*AngSet*/: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); x.P = y.P; x.Y = y.Y; x.R = y.R; return LuaOps.Empty; }
+			case 63 /*AngZero*/: { var x = GmcMath.Ang( a, 0 ); x.P = 0; x.Y = 0; x.R = 0; return LuaOps.Empty; }
+			case 64 /*AngIsZero*/: { var x = GmcMath.Ang( a, 0 ); return R( LuaOps.Bool( x.P == 0 && x.Y == 0 && x.R == 0 ) ); }
+			case 65 /*AngUnpack*/: { var x = GmcMath.Ang( a, 0 ); return new object[] { x.P, x.Y, x.R }; }
+			case 66 /*AngAddM*/: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); x.P += y.P; x.Y += y.Y; x.R += y.R; return LuaOps.Empty; }
+			case 67 /*AngSubM*/: { var x = GmcMath.Ang( a, 0 ); var y = GmcMath.Ang( a, 1 ); x.P -= y.P; x.Y -= y.Y; x.R -= y.R; return LuaOps.Empty; }
+			case 68 /*AngMulM*/: { var x = GmcMath.Ang( a, 0 ); double n = GmcMath.Num( a, 1 ); x.P *= n; x.Y *= n; x.R *= n; return LuaOps.Empty; }
+			case 70 /*AngSetUnpacked*/: { var x = GmcMath.Ang( a, 0 ); x.P = GmcMath.Num( a, 1 ); x.Y = GmcMath.Num( a, 2 ); x.R = GmcMath.Num( a, 3 ); return LuaOps.Empty; }
+			case 69 /*AngRotateAroundAxis*/:
 			{
-				// Rotates the angle's basis around an axis (Rodrigues), then reads the angle back.
-				var x = GmcMath.Ang( a, 0 ); var ax = GmcMath.Vec( a, 1 ); double deg = GmcMath.Num( a, 2 );
-				double l = Math.Sqrt( ax.X * ax.X + ax.Y * ax.Y + ax.Z * ax.Z );
-				if ( l == 0 ) return LuaOps.Empty;
-				double kx = ax.X / l, ky = ax.Y / l, kz = ax.Z / l, th = deg * 0.017453292519943295, c = Math.Cos( th ), s = Math.Sin( th );
-				GmcMath.Forward( x, out var fx, out var fy, out var fz );
-				GmcMath.Right( x, out var rx, out var ry, out var rz );
-				GmcMath.Up( x, out var ux, out var uy, out var uz );
-				GmcMath.RotAxis( kx, ky, kz, c, s, ref fx, ref fy, ref fz );
-				GmcMath.RotAxis( kx, ky, kz, c, s, ref rx, ref ry, ref rz );
-				GmcMath.RotAxis( kx, ky, kz, c, s, ref ux, ref uy, ref uz );
-				var ang = GmcMath.AngleOf( fx, fy, fz );
-				// Roll: compare the rotated up vector with the roll-0 up vector for this forward.
-				GmcMath.Right( ang, out var r0x, out var r0y, out var r0z );
-				GmcMath.Up( ang, out var u0x, out var u0y, out var u0z );
-				double roll = Math.Atan2( rx * u0x + ry * u0y + rz * u0z, ux * u0x + uy * u0y + uz * u0z ) / 0.017453292519943295;
-				x.P = GmcMath.NormAngle( ang.P ); x.Y = GmcMath.NormAngle( ang.Y ); x.R = GmcMath.NormAngle( -roll );
+				GmcMath.Rotate( GmcMath.Ang( a, 0 ), GmcMath.Vec( a, 1 ), GmcMath.Num( a, 2 ) );
 				return LuaOps.Empty;
 			}
 		}
@@ -623,37 +624,37 @@ public static class GmcApi
 	{
 		switch ( id )
 		{
-			case ColNew:
+			case 80 /*ColNew*/:
 			{
 				if ( LuaOps.At( a, 0 ) is LuaTable t )
 					return R( GmcMath.NewColor( Chan( t, "r", 255 ), Chan( t, "g", 255 ), Chan( t, "b", 255 ), Chan( t, "a", 255 ) ) );
 				return R( GmcMath.NewColor( GmcMath.Num( a, 0, 255 ), GmcMath.Num( a, 1, 255 ), GmcMath.Num( a, 2, 255 ), GmcMath.Num( a, 3, 255 ) ) );
 			}
-			case ColAlpha:
+			case 81 /*ColAlpha*/:
 			{
 				var t = (LuaTable)a[0];
 				return R( GmcMath.NewColor( Chan( t, "r", 255 ), Chan( t, "g", 255 ), Chan( t, "b", 255 ), GmcMath.Num( a, 1, 255 ) ) );
 			}
-			case ColToString:
+			case 82 /*ColToString*/:
 			{
 				var t = (LuaTable)a[0];
 				return R( LuaOps.NumberToString( Chan( t, "r", 0 ) ) + " " + LuaOps.NumberToString( Chan( t, "g", 0 ) ) + " " +
 					LuaOps.NumberToString( Chan( t, "b", 0 ) ) + " " + LuaOps.NumberToString( Chan( t, "a", 0 ) ) );
 			}
-			case ColEq:
+			case 83 /*ColEq*/:
 			{
 				var x = (LuaTable)a[0]; var y = (LuaTable)a[1];
 				return R( LuaOps.Bool( Chan( x, "r", 0 ) == Chan( y, "r", 0 ) && Chan( x, "g", 0 ) == Chan( y, "g", 0 ) && Chan( x, "b", 0 ) == Chan( y, "b", 0 ) && Chan( x, "a", 0 ) == Chan( y, "a", 0 ) ) );
 			}
-			case ColToVector: { var t = (LuaTable)a[0]; return R( new LuaVec( Chan( t, "r", 0 ) / 255, Chan( t, "g", 0 ) / 255, Chan( t, "b", 0 ) / 255 ) ); }
-			case ColUnpack: { var t = (LuaTable)a[0]; return new object[] { Chan( t, "r", 0 ), Chan( t, "g", 0 ), Chan( t, "b", 0 ), Chan( t, "a", 0 ) }; }
-			case ColSet:
+			case 84 /*ColToVector*/: { var t = (LuaTable)a[0]; return R( new LuaVec( Chan( t, "r", 0 ) / 255, Chan( t, "g", 0 ) / 255, Chan( t, "b", 0 ) / 255 ) ); }
+			case 85 /*ColUnpack*/: { var t = (LuaTable)a[0]; return new object[] { Chan( t, "r", 0 ), Chan( t, "g", 0 ), Chan( t, "b", 0 ), Chan( t, "a", 0 ) }; }
+			case 86 /*ColSet*/:
 			{
 				var t = (LuaTable)a[0]; var o = (LuaTable)a[1];
 				foreach ( var k in new[] { "r", "g", "b", "a" } ) t.RawSet( k, Chan( o, k, 255 ) );
 				return LuaOps.Empty;
 			}
-			case ColToTable: { var t = (LuaTable)a[0]; return R( GmcMath.ArrayTable( Chan( t, "r", 0 ), Chan( t, "g", 0 ), Chan( t, "b", 0 ), Chan( t, "a", 0 ) ) ); }
+			case 87 /*ColToTable*/: { var t = (LuaTable)a[0]; return R( GmcMath.ArrayTable( Chan( t, "r", 0 ), Chan( t, "g", 0 ), Chan( t, "b", 0 ), Chan( t, "a", 0 ) ) ); }
 		}
 		throw new LuaError( "unknown Color function " + id );
 	}
@@ -663,7 +664,8 @@ public static class GmcApi
 	public static string TypeNameOf( object v )
 	{
 		if ( v is LuaUserdata u ) return u.TypeName;
-		if ( v is LuaTable t && t.Meta is not null && t.Meta.RawGetStr( "MetaName" ) is string mn ) return mn == "Color" ? "table" : mn;
+		var meta = v is LuaTable t ? t.Meta : null;
+		if ( meta is not null && meta.RawGetStr( "MetaName" ) is string mn ) return mn == "Color" ? "table" : mn;
 		return LuaOps.TypeName( v );
 	}
 
@@ -672,58 +674,59 @@ public static class GmcApi
 		var api = State.For( f.Env );
 		switch ( id )
 		{
-			case LerpFn: { double t = GmcMath.Num( a, 0 ), x = GmcMath.Num( a, 1 ), y = GmcMath.Num( a, 2 ); return R( x + ( y - x ) * t ); }
-			case LerpVec:
+			case 100 /*LerpFn*/: { double t = GmcMath.Num( a, 0 ), x = GmcMath.Num( a, 1 ), y = GmcMath.Num( a, 2 ); return R( x + ( y - x ) * t ); }
+			case 101 /*LerpVec*/:
 			{
 				double t = GmcMath.Num( a, 0 ); var x = GmcMath.Vec( a, 1 ); var y = GmcMath.Vec( a, 2 );
 				return R( new LuaVec( x.X + ( y.X - x.X ) * t, x.Y + ( y.Y - x.Y ) * t, x.Z + ( y.Z - x.Z ) * t ) );
 			}
-			case LerpAng:
+			case 102 /*LerpAng*/:
 			{
 				double t = GmcMath.Num( a, 0 ); var x = GmcMath.Ang( a, 1 ); var y = GmcMath.Ang( a, 2 );
 				return R( new LuaAng( GmcMath.LerpDeg( x.P, y.P, t ), GmcMath.LerpDeg( x.Y, y.Y, t ), GmcMath.LerpDeg( x.R, y.R, t ) ) );
 			}
-			case VecRand:
+			case 103 /*VecRand*/:
 			{
 				double lo = GmcMath.Num( a, 0, -1 ), hi = GmcMath.Num( a, 1, 1 );
 				return R( new LuaVec( GmcMath.RandIn( lo, hi ), GmcMath.RandIn( lo, hi ), GmcMath.RandIn( lo, hi ) ) );
 			}
-			case AngRand:
+			case 104 /*AngRand*/:
 			{
 				double lo = GmcMath.Num( a, 0, -90 ), hi = GmcMath.Num( a, 1, 90 );
 				return R( new LuaAng( GmcMath.RandIn( lo, hi ), GmcMath.RandIn( lo, hi ), GmcMath.RandIn( lo, hi ) ) );
 			}
-			case IsStringFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is string ) );
-			case IsNumberFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is double ) );
-			case IsBoolFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is bool ) );
-			case IsFunctionFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaFunction ) );
-			case IsTableFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaTable ) );
-			case IsVectorFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaVec ) );
-			case IsAngleFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaAng ) );
-			case IsEntityFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaEntity ) );
-			case IsColorFn: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaTable ct && ct.Meta == ColorMeta ) );
-			case IsMatrixFn: case IsPanelFn: return R( LuaOps.False );
-			case CurTimeFn: return R( State.Now );
-			case RealTimeFn: return R( Sys.Elapsed.TotalSeconds );
-			case SysTimeFn: return R( Sys.Elapsed.TotalSeconds );
-			case FrameTimeFn: return R( State.Delta );
-			case EngineTickInterval: return R( 1.0 / 60.0 );
-			case EngineTickCount: return R( Math.Floor( State.Now * 60 ) );
-			case MsgFn: case MsgCFn:
+			case 105 /*IsStringFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is string ) );
+			case 106 /*IsNumberFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is double ) );
+			case 107 /*IsBoolFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is bool ) );
+			case 108 /*IsFunctionFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaFunction ) );
+			case 109 /*IsTableFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaTable ) );
+			case 110 /*IsVectorFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaVec ) );
+			case 111 /*IsAngleFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaAng ) );
+			case 112 /*IsEntityFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaEntity ) );
+			case 113 /*IsColorFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaTable ct && ct.Meta == ColorMeta ) );
+			case 134 /*IsMatrixFn*/: return R( LuaOps.Bool( LuaOps.At( a, 0 ) is LuaMatrix ) );
+			case 135 /*IsPanelFn*/: return R( LuaOps.False );
+			case 114 /*CurTimeFn*/: return R( State.Now );
+			case 115 /*RealTimeFn*/: return R( Sys.Elapsed.TotalSeconds );
+			case 116 /*SysTimeFn*/: return R( Sys.Elapsed.TotalSeconds );
+			case 117 /*FrameTimeFn*/: return R( State.Delta );
+			case 126 /*EngineTickInterval*/: return R( 1.0 / 60.0 );
+			case 127 /*EngineTickCount*/: return R( Math.Floor( State.Now * 60 ) );
+			case 118 /*MsgFn*/: case 132 /*MsgCFn*/:
 			{
 				var sb = new System.Text.StringBuilder();
-				for ( int i = id == MsgCFn ? 1 : 0; i < a.Length; i++ ) sb.Append( LuaOps.ToStringRaw( a[i] ) );
+				for ( int i = id == 132 /*MsgCFn*/ ? 1 : 0; i < a.Length; i++ ) sb.Append( LuaOps.ToStringRaw( a[i] ) );
 				f.Env.Print( sb.ToString() );
 				return LuaOps.Empty;
 			}
-			case MsgNFn:
+			case 119 /*MsgNFn*/:
 			{
 				var sb = new System.Text.StringBuilder();
 				foreach ( var x in a ) sb.Append( LuaOps.ToStringRaw( x ) );
 				f.Env.Print( sb.ToString() );
 				return LuaOps.Empty;
 			}
-			case ErrorNoHaltFn:
+			case 120 /*ErrorNoHaltFn*/:
 			{
 				var sb = new System.Text.StringBuilder();
 				foreach ( var x in a ) sb.Append( LuaOps.ToStringRaw( x ) );
@@ -731,8 +734,8 @@ public static class GmcApi
 				Log.Warning( "[gmodcompat] ErrorNoHalt: " + LuaOps.FromBytes( sb.ToString() ) );
 				return LuaOps.Empty;
 			}
-			case ErrorFn: throw new LuaError( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) );
-			case IsValidFn:
+			case 121 /*ErrorFn*/: throw new LuaError( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) );
+			case 122 /*IsValidFn*/:
 			{
 				var v = LuaOps.At( a, 0 );
 				if ( v is null ) return R( LuaOps.False );
@@ -741,33 +744,36 @@ public static class GmcApi
 				if ( v is LuaTable t && LuaOps.IndexStr( t, "IsValid" ) is LuaFunction iv ) return R( LuaOps.Bool( Truthy( LuaOps.Call1( iv, t ) ) ) );
 				return R( LuaOps.False );
 			}
-			case NoopFn: return LuaOps.Empty;
-			case TrueFn: return R( LuaOps.True );
-			case FalseFn: return R( LuaOps.False );
-			case ZeroFn: return R( 0.0 );
-			case OneFn: return R( 1.0 );
-			case EmptyStringFn: return R( "" );
-			case StubFn:
+			case 123 /*NoopFn*/: return LuaOps.Empty;
+			case 128 /*TrueFn*/: return R( LuaOps.True );
+			case 129 /*FalseFn*/: return R( LuaOps.False );
+			case 130 /*ZeroFn*/: return R( 0.0 );
+			case 144 /*OneFn*/: return R( 1.0 );
+			case 131 /*EmptyStringFn*/: return R( "" );
+			case 124 /*StubFn*/:
 			{
 				if ( api.Warned.Add( f.FnName ) ) api.Unsupported.Add( f.FnName );
 				return LuaOps.Empty;
 			}
-			case TypeFn: return R( TypeNameOf( LuaOps.At( a, 0 ) ) );
-			case FindMetaTableFn:
+			case 133 /*TypeFn*/: return R( TypeNameOf( LuaOps.At( a, 0 ) ) );
+			case 136 /*FindMetaTableFn*/:
 			{
 				var n = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				if ( State.RegisteredMetas.TryGetValue( n, out var reg ) ) return R( reg );
 				if ( n == "Vector" ) return R( VecMethods );
 				if ( n == "Angle" ) return R( AngMethods );
 				if ( n == "Color" ) return R( ColorMethods );
+				if ( n == "ConVar" ) { MakeConVar( f.Env, "", "" ); return R( State.ConVarMeta.RawGetStr( "__index" ) ); }
+				if ( n == "VMatrix" || n == "IMaterial" || n == "ITexture" ) return R( GmcRender.MethodsOf( f.Env, n ) );
 				if ( n == "Entity" || n == "Player" || n == "Weapon" || n == "NPC" || n == "Vehicle" ) return R( GmcWorld.MetaFor( f.Env, n ) );
 				return R( null );
 			}
-			case FileFindFn:
+			case 142 /*FileFindFn*/:
 			{
 				var fpath = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ).Replace( '\\', '/' ).ToLowerInvariant();
 				var froot = LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ).ToUpperInvariant();
 				// "LUA" (and the realm variants) is the set of Lua files our addons were packaged with; GAME "lua/..." too.
+				while ( fpath.Contains( "//" ) ) fpath = fpath.Replace( "//", "/" );
 				bool lua = froot == "LUA" || froot == "LSV" || froot == "LCL";
 				if ( !lua && froot == "GAME" && fpath.StartsWith( "lua/" ) ) { lua = true; fpath = fpath.Substring( 4 ); }
 				if ( f.FnName == "Find" ) return lua ? FindLua( fpath ) : new object[] { new LuaTable(), new LuaTable() };
@@ -776,9 +782,9 @@ public static class GmcApi
 				if ( f.FnName == "IsDir" ) return R( LuaOps.Bool( lua && State.LuaDirs.Contains( fpath.TrimEnd( '/' ) ) ) );
 				return LuaOps.Empty;
 			}
-			case ConVarExistsFn:
+			case 143 /*ConVarExistsFn*/:
 				return R( LuaOps.Bool( api.ConVars.ContainsKey( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) ) ) );
-			case RegisterMetaTableFn:
+			case 141 /*RegisterMetaTableFn*/:
 			{
 				var n = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				var mt = (LuaTable)a[1];
@@ -794,9 +800,9 @@ public static class GmcApi
 				}
 				return LuaOps.Empty;
 			}
-			case GetGamemodeFn: return R( f.Env.Root.G.RawGetStr( "GAMEMODE" ) );
-			case ReturnArg0: return R( LuaOps.At( a, 0 ) );
-			case StubIndexFn:
+			case 137 /*GetGamemodeFn*/: return R( f.Env.Root.G.RawGetStr( "GAMEMODE" ) );
+			case 139 /*ReturnArg0*/: return R( LuaOps.At( a, 0 ) );
+			case 138 /*StubIndexFn*/:
 			{
 				var tb = (LuaTable)a[0];
 				var key = LuaOps.At( a, 1 );
@@ -805,7 +811,7 @@ public static class GmcApi
 				tb.RawSet( ks, stub );
 				return R( stub );
 			}
-			case PropObjectFn:
+			case 145 /*PropObjectFn*/:
 			{
 				// EffectData() is one shared object, as in GMod: addons fill it with "EffectData():SetOrigin( x )" call by call.
 				if ( f.FnName != "EffectData" ) return R( PropObject( f.Env ) );
@@ -814,7 +820,7 @@ public static class GmcApi
 				f.Env.G.RawSet( "\u0001effectdata", made );
 				return R( made );
 			}
-			case PropIndexFn:
+			case 146 /*PropIndexFn*/:
 			{
 				// obj.GetX / SetX / AddX / SubtractX / ScaleX: methods over the object's stored fields.
 				var key = LuaOps.At( a, 1 ) as string;
@@ -830,16 +836,16 @@ public static class GmcApi
 				( (LuaTable)a[0] ).Meta.RawSet( key, fn );
 				return R( fn );
 			}
-			case PropGetFn:
+			case 147 /*PropGetFn*/:
 			{
 				var o = (LuaTable)a[0];
 				var v = o.RawGetStr( "\u0001" + f.FnName );
 				return R( v ?? PropDefault( f.FnName ) );
 			}
-			case PropSetFn:
+			case 148 /*PropSetFn*/:
 				( (LuaTable)a[0] ).RawSet( "\u0001" + f.FnName, LuaOps.At( a, 1 ) );
 				return LuaOps.Empty;
-			case PropAddFn:
+			case 149 /*PropAddFn*/:
 			{
 				var o = (LuaTable)a[0];
 				var name = f.FnName;
@@ -852,7 +858,7 @@ public static class GmcApi
 				else if ( cur is LuaVec cv && by is LuaVec bv ) o.RawSet( "\u0001" + name, op == '-' ? new LuaVec( cv.X - bv.X, cv.Y - bv.Y, cv.Z - bv.Z ) : new LuaVec( cv.X + bv.X, cv.Y + bv.Y, cv.Z + bv.Z ) );
 				return LuaOps.Empty;
 			}
-			case StubObjectFn: return R( StubObject( f ) );
+			case 140 /*StubObjectFn*/: return R( StubObject( f ) );
 		}
 		throw new LuaError( "unknown global function " + id );
 	}
@@ -864,10 +870,10 @@ public static class GmcApi
 		var api = State.For( f.Env );
 		switch ( id )
 		{
-			case TimerSimple:
+			case 150 /*TimerSimple*/:
 				api.Timers.Add( new GmcTimer { Delay = GmcMath.Num( a, 0 ), Next = State.Now + GmcMath.Num( a, 0 ), Reps = 1, Fn = LuaOps.At( a, 1 ) } );
 				return LuaOps.Empty;
-			case TimerCreate:
+			case 151 /*TimerCreate*/:
 			{
 				var name = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				if ( api.Named.TryGetValue( name, out var old ) ) old.Dead = true;
@@ -876,14 +882,14 @@ public static class GmcApi
 				api.Timers.Add( t );
 				return LuaOps.Empty;
 			}
-			case TimerRemove:
+			case 152 /*TimerRemove*/:
 			{
 				var name = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				if ( api.Named.TryGetValue( name, out var t ) ) { t.Dead = true; api.Named.Remove( name ); }
 				return LuaOps.Empty;
 			}
-			case TimerExists: return R( LuaOps.Bool( api.Named.ContainsKey( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) ) ) );
-			case TimerAdjust:
+			case 153 /*TimerExists*/: return R( LuaOps.Bool( api.Named.ContainsKey( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ) ) ) );
+			case 154 /*TimerAdjust*/:
 			{
 				if ( !api.Named.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var t ) ) return R( LuaOps.False );
 				t.Delay = GmcMath.Num( a, 1 );
@@ -891,33 +897,33 @@ public static class GmcApi
 				if ( LuaOps.At( a, 3 ) is LuaFunction ) t.Fn = a[3];
 				return R( LuaOps.True );
 			}
-			case TimerPause:
-			case TimerStop:
+			case 155 /*TimerPause*/:
+			case 159 /*TimerStop*/:
 			{
 				if ( !api.Named.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var t ) || t.Paused ) return R( LuaOps.False );
 				t.Paused = true; t.PausedLeft = Math.Max( 0, t.Next - State.Now );
 				return R( LuaOps.True );
 			}
-			case TimerUnPause:
-			case TimerStart:
+			case 156 /*TimerUnPause*/:
+			case 158 /*TimerStart*/:
 			{
 				if ( !api.Named.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var t ) || !t.Paused ) return R( LuaOps.False );
 				t.Paused = false; t.Next = State.Now + t.PausedLeft;
 				return R( LuaOps.True );
 			}
-			case TimerToggle:
+			case 157 /*TimerToggle*/:
 			{
 				if ( !api.Named.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var t ) ) return R( LuaOps.False );
 				if ( t.Paused ) { t.Paused = false; t.Next = State.Now + t.PausedLeft; }
 				else { t.Paused = true; t.PausedLeft = Math.Max( 0, t.Next - State.Now ); }
 				return R( LuaOps.Bool( !t.Paused ) );
 			}
-			case TimerTimeLeft:
+			case 160 /*TimerTimeLeft*/:
 			{
 				if ( !api.Named.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var t ) ) return R( null );
 				return R( t.Paused ? t.PausedLeft : Math.Max( 0, t.Next - State.Now ) );
 			}
-			case TimerRepsLeft:
+			case 161 /*TimerRepsLeft*/:
 			{
 				if ( !api.Named.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var t ) ) return R( null );
 				return R( (double)t.Reps );
@@ -959,7 +965,7 @@ public static class GmcApi
 		var api = State.For( f.Env );
 		switch ( id )
 		{
-			case ConVarCreate:
+			case 180 /*ConVarCreate*/:
 			{
 				var name = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				if ( api.ConVars.TryGetValue( name, out var have ) ) return R( have );
@@ -967,26 +973,26 @@ public static class GmcApi
 				api.ConVars[name] = cv;
 				return R( cv );
 			}
-			case ConVarGet:
+			case 181 /*ConVarGet*/:
 			{
 				var name = LuaOps.ToStringRaw( LuaOps.At( a, 0 ) );
 				return R( api.ConVars.TryGetValue( name, out var cv ) ? cv : null );
 			}
-			case GetConVarNumber:
+			case 189 /*GetConVarNumber*/:
 				return R( api.ConVars.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var c1 ) ? ToNum( c1 ) : 0.0 );
-			case GetConVarString:
+			case 190 /*GetConVarString*/:
 				return R( api.ConVars.TryGetValue( LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), out var c2 ) ? c2.RawGetStr( "_v" ) : "" );
-			case CvGetInt: return R( Math.Truncate( ToNum( (LuaTable)a[0] ) ) );
-			case CvGetFloat: return R( ToNum( (LuaTable)a[0] ) );
-			case CvGetBool: { var n = ToNum( (LuaTable)a[0] ); return R( LuaOps.Bool( n != 0 ) ); }
-			case CvGetString: return R( ( (LuaTable)a[0] ).RawGetStr( "_v" ) );
-			case CvSetValue:
+			case 182 /*CvGetInt*/: return R( Math.Truncate( ToNum( (LuaTable)a[0] ) ) );
+			case 183 /*CvGetFloat*/: return R( ToNum( (LuaTable)a[0] ) );
+			case 184 /*CvGetBool*/: { var n = ToNum( (LuaTable)a[0] ); return R( LuaOps.Bool( n != 0 ) ); }
+			case 185 /*CvGetString*/: return R( ( (LuaTable)a[0] ).RawGetStr( "_v" ) );
+			case 186 /*CvSetValue*/:
 			{
 				var v = LuaOps.At( a, 1 );
 				( (LuaTable)a[0] ).RawSet( "_v", v is bool ? ( Truthy( v ) ? "1" : "0" ) : LuaOps.ToStringRaw( v ) );
 				return LuaOps.Empty;
 			}
-			case RunConsoleCommandFn:
+			case 191 /*RunConsoleCommandFn*/:
 			{
 				// RunConsoleCommand( name, arg, ... ): the arguments are taken as they are, never split.
 				if ( LuaOps.At( a, 0 ) is null ) return LuaOps.Empty;
@@ -996,10 +1002,11 @@ public static class GmcApi
 				Queue( f.Env.Root, c, null );
 				return LuaOps.Empty;
 			}
-			case ConsoleCommandFn: QueueLine( f.Env.Root, LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), null ); return LuaOps.Empty;
-			case PlayerConCommandFn: QueueLine( f.Env.Root, LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ), LuaOps.At( a, 0 ) as LuaEntity ); return LuaOps.Empty;
-			case CvGetName: return R( ( (LuaTable)a[0] ).RawGetStr( "_name" ) );
-			case CvGetDefault: return R( ( (LuaTable)a[0] ).RawGetStr( "_default" ) );
+			case 192 /*ConsoleCommandFn*/: QueueLine( f.Env.Root, LuaOps.ToStringRaw( LuaOps.At( a, 0 ) ), null ); return LuaOps.Empty;
+			case 193 /*PlayerConCommandFn*/: QueueLine( f.Env.Root, LuaOps.ToStringRaw( LuaOps.At( a, 1 ) ), LuaOps.At( a, 0 ) as LuaEntity ); return LuaOps.Empty;
+			case 194 /*CvRevert*/: ( (LuaTable)a[0] ).RawSet( "_v", ( (LuaTable)a[0] ).RawGetStr( "_default" ) ); return LuaOps.Empty;
+			case 187 /*CvGetName*/: return R( ( (LuaTable)a[0] ).RawGetStr( "_name" ) );
+			case 188 /*CvGetDefault*/: return R( ( (LuaTable)a[0] ).RawGetStr( "_default" ) );
 		}
 		throw new LuaError( "unknown convar function " + id );
 	}
@@ -1116,6 +1123,9 @@ public static class GmcApi
 
 	static LuaTable MakeConVar( LuaEnv env, string name, string def )
 	{
+		// ARC9's HUD and key hints are part of its menus, which this layer leaves out. By name, as nothing general tells
+		// an addon's status display from the scope or crosshair it draws in the same hooks.
+		if ( name == "arc9_hud_arc9" || name == "arc9_hud_hints" ) def = "0";
 		if ( State.ConVarMeta is null )
 		{
 			var methods = new LuaTable();
@@ -1123,6 +1133,8 @@ public static class GmcApi
 			F( methods, env, "GetString", CvGetString ); F( methods, env, "SetInt", CvSetValue ); F( methods, env, "SetFloat", CvSetValue );
 			F( methods, env, "SetBool", CvSetValue ); F( methods, env, "SetString", CvSetValue ); F( methods, env, "GetName", CvGetName );
 			F( methods, env, "GetDefault", CvGetDefault );
+			foreach ( var n in new[] { "GetMin", "GetMax" } ) F( methods, env, n, NoopFn );
+			F( methods, env, "GetHelpText", EmptyStringFn ); F( methods, env, "GetFlags", ZeroFn ); F( methods, env, "IsFlagSet", FalseFn ); F( methods, env, "Revert", CvRevert );
 			State.ConVarMeta = new LuaTable();
 			State.ConVarMeta.RawSet( "__index", methods );
 			State.ConVarMeta.RawSet( "MetaName", "ConVar" );
