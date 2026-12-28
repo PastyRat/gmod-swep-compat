@@ -45,7 +45,8 @@ A Workshop user reported this; which cause they had is **not confirmed**. Three 
   - After a Workshop update our hard link in GMod's `cache/workshop` could keep the old models. `mount_link` replaces it when size and time show it is the file we linked (`mount_stamp` in the manifest). Which way Steam replaces these files wasn't seen; both work. A link that already went stale under an older picker, with the addon translated again since, can't be proven ours and stays: delete `<id>.gma` there by hand and apply again.
   - A failed update could leave an addon half deleted: `put_in_place` moves the old folder aside and puts it back.
   - The addon picker's "Couldn't find Garry's Mod" no longer names the map picker's Folders button, and the log says when `FACEPUNCH_ENGINE` isn't used. **Still open:** the addon picker has no way to choose the GMod folder by hand.
-- Tests: `tests/test_picker.py`, `tests/test_mount_link.py`; unit tests 106/106. `test_loader.py` not rerun (editor closed). The new `.exe` is built but not yet on the Releases page.
+- Tests: `tests/test_picker.py`, `tests/test_mount_link.py`; unit tests 107/107. `test_loader.py` not rerun (editor closed). The new `.exe` is built but not yet on the Releases page.
+- **Version 0.1.7** (`gmodcompat_translator/__init__.py`, one number for the picker and the translator, shown in the picker's title). Every installed addon shows "needs updating" once. `GmcPicker.Needed` stays 0.1.6: the translated output didn't change, so the game doesn't ask for it.
 
 ## Real-game testing by the user
 The user tests most changes in the published game with friends (said on 2026-12-24); the M9K reload bug was found by playing. Which weapons, how many guests, and what guests see was not written down, so "not tested" elsewhere in this file means "not covered by the editor checks", not "never played". Add what the user reports here, with the date.

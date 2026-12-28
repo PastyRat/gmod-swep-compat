@@ -26,7 +26,7 @@ TICK, UNTICK = "☑", "☐"
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("GMod Addon Picker (for s&box Sandbox)")
+        self.title(f"GMod Addon Picker {gmod_addons.TRANSLATOR_VERSION} (for s&box Sandbox)")
         self.geometry("1000x560")
         self.q = queue.Queue()
         self.busy = False

@@ -289,6 +289,9 @@ class Window(TempCase):
         with mock.patch.dict(os.environ, {"FACEPUNCH_ENGINE": self.path("real")}):
             self.assertNotIn("isn't used", self.text(self.window()))
 
+    def test_title_shows_the_version(self):
+        self.assertIn(ga.TRANSLATOR_VERSION, self.open().title())
+
     def test_an_error_does_not_stop_the_window(self):
         self.addon("a", "1")
         app = self.open()
