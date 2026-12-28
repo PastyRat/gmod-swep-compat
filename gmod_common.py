@@ -19,6 +19,7 @@ STEAM_PATH_OVERRIDE = None          # e.g. "E:\steam"
 KEEP_FREE_BYTES = 2 << 30
 
 GMOD_APP_ID = "4000"
+SBOX_APP_ID = "590830"
 
 # Limits that stop a damaged or booby-trapped Workshop addon from using huge amounts of
 # memory or disk. Real addons are far below all of them.
@@ -52,30 +53,44 @@ def _unique_paths(paths):
     return out
 
 
+def steam_libraries(steam):
+    """Every Steam library folder, Steam's own first."""
+    libraries = [steam]
+    try:
+        with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as f:
+            for m in re.finditer(r'"path"\s+"([^"]+)"', f.read()):
+                libraries.append(m.group(1).replace("\\\\", "\\"))
+    except OSError:
+        pass
+    return _unique_paths(libraries)
+
+
+def _manifest(steamapps, app_id):
+    return os.path.join(steamapps, f"appmanifest_{app_id}.acf")
+
+
+def installed_app_dir(library, app_id, default_name):
+    """The folder of a game Steam has installed in this library, or None. A folder without Steam's manifest
+    doesn't count: moving or uninstalling a game can leave one behind."""
+    steamapps = os.path.join(library, "steamapps")
+    try:
+        with open(_manifest(steamapps, app_id), encoding="utf-8", errors="replace") as f:
+            m = re.search(r'"installdir"\s+"([^"]+)"', f.read())
+    except OSError:
+        return None
+    folder = os.path.join(steamapps, "common", m.group(1) if m else default_name)
+    return folder if os.path.isdir(folder) else None
+
+
 def auto_detect_paths():
     """Asks Steam where things are. Returns (gmod_dir or None, [workshop dirs]); never raises."""
     steam = find_steam_path()
     if not steam or not os.path.isdir(steam):
         return None, []
-    libraries = [steam]
-    vdf = os.path.join(steam, "steamapps", "libraryfolders.vdf")
-    try:
-        with open(vdf, encoding="utf-8", errors="replace") as f:
-            for m in re.finditer(r'"path"\s+"([^"]+)"', f.read()):
-                libraries.append(m.group(1).replace("\\\\", "\\"))
-    except OSError:
-        pass
-
     gmod_dir = None
     workshop_dirs = []
-    for lib in _unique_paths(libraries):
-        manifest = os.path.join(lib, "steamapps", f"appmanifest_{GMOD_APP_ID}.acf")
-        if gmod_dir is None and os.path.exists(manifest):
-            with open(manifest, encoding="utf-8", errors="replace") as f:
-                m = re.search(r'"installdir"\s+"([^"]+)"', f.read())
-            candidate = os.path.join(lib, "steamapps", "common", m.group(1) if m else "GarrysMod")
-            if os.path.isdir(candidate):
-                gmod_dir = candidate
+    for lib in steam_libraries(steam):
+        gmod_dir = gmod_dir or installed_app_dir(lib, GMOD_APP_ID, "GarrysMod")
         ws = os.path.join(lib, "steamapps", "workshop", "content", GMOD_APP_ID)
         if os.path.isdir(ws):
             workshop_dirs.append(ws)
@@ -152,10 +167,11 @@ def find_paths(settings=None):
         workshop_dirs = [d for d in (normalize_workshop_dir(p) for p in settings["workshop_dirs"]) if d]
     else:
         workshop_dirs = list(auto_ws)
-        # GMod's own library usually holds its Workshop downloads, even if Steam couldn't be asked.
+        # GMod's own library usually holds its Workshop downloads, even if Steam couldn't be asked. It comes
+        # first: another library can still have old copies, from before GMod was moved.
         derived = os.path.join(os.path.dirname(os.path.dirname(gmod_dir)), "workshop", "content", GMOD_APP_ID)
         if os.path.isdir(derived):
-            workshop_dirs.append(derived)
+            workshop_dirs.insert(0, derived)
     return gmod_dir, _unique_paths(workshop_dirs)
 
 
@@ -340,19 +356,30 @@ def ensure_free_space(folder, needed, what):
 # s&box, and reading files out of an addon
 # ---------------------------------------------------------------------------
 
+def _is_leftover(sbox_dir):
+    """True for a folder in a Steam library that Steam doesn't have s&box installed in (any more)."""
+    common = os.path.dirname(sbox_dir)
+    steamapps = os.path.dirname(common)
+    return (os.path.basename(common).lower() == "common" and os.path.basename(steamapps).lower() == "steamapps"
+            and not os.path.exists(_manifest(steamapps, SBOX_APP_ID)))
+
+
 def find_sbox_dir():
-    """The s&box install folder (FACEPUNCH_ENGINE, else a Steam library's steamapps/common/sbox)."""
+    """The s&box install folder: FACEPUNCH_ENGINE, else where Steam says it is installed. Folders an old install
+    left behind are only used when there is nothing better: the game doesn't read what is written there."""
     env = os.environ.get("FACEPUNCH_ENGINE")
-    if env and os.path.isdir(env):
-        return os.path.normpath(env)
+    env = os.path.normpath(env) if env and os.path.isdir(env) else None
+    if env and not _is_leftover(env):
+        return env
     steam = find_steam_path()
-    libs = [steam] if steam else []
-    try:
-        with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as f:
-            libs += [m.group(1).replace("\\\\", "\\") for m in re.finditer(r'"path"\s+"([^"]+)"', f.read())]
-    except (OSError, TypeError):
-        pass
-    for lib in _unique_paths(libs):
+    libs = steam_libraries(steam) if steam else []
+    for lib in libs:
+        found = installed_app_dir(lib, SBOX_APP_ID, "sbox")
+        if found:
+            return found
+    if env:
+        return env
+    for lib in libs:
         cand = os.path.join(lib, "steamapps", "common", "sbox")
         if os.path.isdir(cand):
             return cand

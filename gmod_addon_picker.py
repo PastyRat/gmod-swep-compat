@@ -68,23 +68,32 @@ class App(tk.Tk):
         try:
             while True:
                 kind, payload = self.q.get_nowait()
-                if kind == "log":
-                    self.log.configure(state="normal")
-                    self.log.insert("end", payload + "\n")
-                    self.log.see("end")
-                    self.log.configure(state="disabled")
-                elif kind == "scanned":
-                    self.addons, self.installed = payload
-                    self.want = {a["id"]: a["id"] in self.installed and self.installed[a["id"]]["enabled"]
-                                 for a in self.addons}
-                    self.busy = False
-                    self.fill()
-                elif kind == "done":
-                    self.busy = False
-                    self.refresh()
+                try:
+                    self.handle(kind, payload)
+                except Exception as e:                # an error here must not stop the window from updating
+                    if kind != "log":
+                        self.busy = False
+                        self.say(f"Error: {type(e).__name__}: {e}")
         except queue.Empty:
             pass
-        self.after(100, self.poll)
+        finally:
+            self.after(100, self.poll)
+
+    def handle(self, kind, payload):
+        if kind == "log":
+            self.log.configure(state="normal")
+            self.log.insert("end", payload + "\n")
+            self.log.see("end")
+            self.log.configure(state="disabled")
+        elif kind == "scanned":
+            self.addons, self.installed = payload
+            self.want = {a["id"]: a["id"] in self.installed and self.installed[a["id"]]["enabled"]
+                         for a in self.addons}
+            self.busy = False
+            self.fill()
+        elif kind == "done":
+            self.busy = False
+            self.refresh()
 
     def run_bg(self, fn):
         if self.busy:
@@ -97,7 +106,8 @@ class App(tk.Tk):
             try:
                 _gmod, ws = find_paths()
                 self.data_dir = sandbox_data_dir()
-                self.say("Reading your Workshop addons...")
+                self.say(f"Writing to: {gmod_addons.root_dir(self.data_dir)}")
+                self.say("Reading your Workshop addons from: " + ("; ".join(ws) or "no Workshop folder found"))
                 addons = gmod_addons.scan_workshop(ws)
                 installed = {a["id"]: a for a in gmod_addons.load_manifest(self.data_dir)["addons"]
                              if a["id"] != gmod_addons.BASE_ID}
@@ -118,10 +128,13 @@ class App(tk.Tk):
         def work():
             try:
                 gmod, ws = find_paths()
-                gmod_addons.add_addons([a["id"] for a in todo_add], ws, self.data_dir, log=self.say, gmod_dir=gmod)
+                failed = []
                 if todo_off:
                     gmod_addons.remove_addons(todo_off, self.data_dir, log=self.say)
-                self.say("Done. In Sandbox, spawn 'GMod Compat Loader' (spawn menu > Entities).")
+                gmod_addons.add_addons([a["id"] for a in todo_add], ws, self.data_dir, log=self.say, gmod_dir=gmod,
+                                       failed=failed)
+                done = "Done" if not failed else f"Done, but {len(failed)} addon(s) failed: {', '.join(failed)}"
+                self.say(f"{done}. In Sandbox, spawn 'GMod Compat Loader' (spawn menu > Entities).")
             except Exception as e:
                 self.say(f"Error: {e}")
             self.q.put(("done", None))

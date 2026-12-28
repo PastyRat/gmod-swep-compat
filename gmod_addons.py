@@ -134,7 +134,9 @@ def csx_name(rel):
 # ---------------------------------------------------------------------------
 
 def workshop_files(workshop_dirs):
-    """Yields (workshop id, path of its .gma / legacy .bin)."""
+    """Yields (workshop id, path of its .gma / legacy .bin), each id once: the newest download, from the first
+    folder that has it. Two Steam libraries can hold the same addon after GMod was moved."""
+    found = {}                                         # id -> (modified, path)
     for wdir in workshop_dirs:
         try:
             items = sorted(os.listdir(wdir))
@@ -144,9 +146,17 @@ def workshop_files(workshop_dirs):
             folder = os.path.join(wdir, item)
             if not (item.isdigit() and os.path.isdir(folder)):
                 continue
-            cands = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith((".gma", ".bin"))]
-            if cands:                                  # one file per item: the newest download
-                yield item, max(cands, key=lambda c: os.path.getmtime(c))
+            try:
+                cands = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith((".gma", ".bin"))]
+                times = [(os.path.getmtime(c), c) for c in cands]
+            except OSError:
+                continue                               # unreadable, or Steam is replacing it right now
+            if times:
+                newest = max(times, key=lambda t: t[0])
+                if item not in found or newest[0] > found[item][0]:
+                    found[item] = newest
+    for item, (_, path) in found.items():
+        yield item, path
 
 
 def scan_workshop(workshop_dirs, progress=None):
@@ -439,8 +449,9 @@ def unlink_mount(entry):
         pass
 
 
-def add_addons(wids, workshop_dirs, data_dir=None, log=print, cancel=None, force=False, gmod_dir=None):
-    """Translates and enables the given Workshop ids. Returns the new manifest."""
+def add_addons(wids, workshop_dirs, data_dir=None, log=print, cancel=None, force=False, gmod_dir=None, failed=None):
+    """Translates and enables the given Workshop ids. Returns the new manifest. With a list as failed, an addon
+    that can't be packaged is logged and its id added there, and the others go on; without one, it raises."""
     manifest = load_manifest(data_dir)
     if gmod_dir:
         ensure_base(gmod_dir, manifest, data_dir, log)
@@ -449,6 +460,8 @@ def add_addons(wids, workshop_dirs, data_dir=None, log=print, cancel=None, force
         path = known.get(wid)
         if path is None:
             log(f"{wid}: not found in the Workshop folders")
+            if failed is not None:
+                failed.append(wid)
             continue
         old = next((a for a in manifest["addons"] if a["id"] == wid), None)
         if old and not force and is_current(old, path):
@@ -456,7 +469,16 @@ def add_addons(wids, workshop_dirs, data_dir=None, log=print, cancel=None, force
             mount_link(old, gmod_dir, log)
             log(f"{wid}: already up to date")
             continue
-        entry = package_addon(wid, path, data_dir, log, cancel)
+        try:
+            entry = package_addon(wid, path, data_dir, log, cancel)
+        except InterruptedError:                       # cancelled
+            raise
+        except Exception as e:
+            if failed is None:
+                raise
+            log(f"{wid}: failed ({type(e).__name__}: {e})")
+            failed.append(wid)
+            continue
         if old and old.get("mount_link"):
             entry["mount_link"] = old["mount_link"]
         mount_link(entry, gmod_dir, log)
@@ -621,8 +643,11 @@ def main(argv=None):
         for a in scan_workshop(workshop_dirs):
             print(f"{a['id']:>12}  {a['lua']:5} lua files  {a['title']}")
         return 0
-    add_addons(args.ids, workshop_dirs, args.data, force=args.force, gmod_dir=gmod_dir)
-    return 0
+    failed = []
+    add_addons(args.ids, workshop_dirs, args.data, force=args.force, gmod_dir=gmod_dir, failed=failed)
+    if failed:
+        print(f"{len(failed)} addon(s) failed: {', '.join(failed)}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

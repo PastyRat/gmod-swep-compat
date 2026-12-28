@@ -46,6 +46,7 @@ Everyone needs GMod Compat from the Workshop. Only the host needs the picker, an
 | GMod Compat isn't in the spawn menu | Check that it is ticked under **Sandbox > Addons**, then host a new game. |
 | There is no **GMod addons** section in the Weapons tab | Spawn **GMod Compat Loader** and wait for it to finish. |
 | A new addon isn't there | Check that the picker shows it as **installed**, then restart s&box and spawn the loader. |
+| The picker says **installed**, but nothing changes in the game | Look at the **Writing to:** line in the picker's log. It must be inside the s&box folder you play from (in Steam: right-click s&box > **Manage > Browse local files**). If it isn't, set the `FACEPUNCH_ENGINE` environment variable to the right folder and open the picker again. |
 | Models are missing | Start Garry's Mod once, then restart s&box. If the picker's log said it could not link an addon, Garry's Mod and that addon are probably on different drives. |
 | Purple and black textures | The addon probably uses content from another game, such as Counter-Strike: Source. |
 | The picker can't find s&box | Set the `FACEPUNCH_ENGINE` environment variable to your s&box folder. |

@@ -67,7 +67,7 @@ Read `PROGRESS.md` (status, open problems), `PLAN.md` (phases) and `PHASE0_RESUL
 
 ## Tests (run from project root)
 ```
-python -m unittest discover -s tests -p "test_*.py"     # 81 translator/packager/mdl/id tests
+python -m unittest discover -s tests -p "test_*.py"     # 97 translator/packager/picker/mdl/id tests
 python tests/emit_check.py /tmp/emit_out --every 20      # Roslyn compile of translated corpus
 python tests/run_semantics.py                            # Lua semantics suites in the editor (needs editor open)
 python tests/test_loader.py                              # end-to-end loader fixture (needs editor)
