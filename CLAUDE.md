@@ -95,7 +95,7 @@ Phases 0-4 are done; Phase 5 (SWEPs, scripted entities, spawn menu, multiplayer 
 - ARC9 (attachments, scopes, what is left out), what is not done or untested, open bugs, last test results, published copy
 
 ## Conventions
-- Nothing in `sbox/` may depend on one mod's names (the checks ship too): pass classes, models and plans as arguments, and keep mod-specific test data in `tests/`. The `code-scanner` agent (`.claude/agents/`) checks this and personal information. **Exception (the user's rule):** ARC9 is a large addon base, so lines specific to it are fine where a global fix isn't possible; make the fix global whenever it can be, and say in a comment why it isn't.
+- Nothing in `sbox/` may depend on one mod's names (the checks ship too): pass classes, models and plans as arguments, and keep mod-specific test data in `tests/`. The `specific-check` skill checks the recent changes for this, and `code-checker` checks the project for personal information (both in `.claude/skills/`). **Exception (the user's rule):** ARC9 is a large addon base, so lines specific to it are fine where a global fix isn't possible; make the fix global whenever it can be, and say in a comment why it isn't.
 - "Unsupported" GMod APIs are an explicit stub list (logged once per addon), not a catch-all `__index`, which breaks the `X = X or {}` idiom. A catch-all is only for library tables addons don't extend.
 - `sbox-cli --project .` closes the editor it opened after 600 s without requests: pass `--idle-timeout 86400` for long sessions.
 - Any editor/launcher process you start, stop by its own PID when done (leftover `sbox-cli` editor and `tail -f /dev/null` helpers may be running).
@@ -108,3 +108,14 @@ When you finish a phase, or stop with work half-done or untested, update `PROGRE
 **Uploaded to the Steam Workshop** as item `3859265773`; the user exports it from the editor (what the published copy contains: `PROGRESS.md`). `gmod_compat.sbproj` mounts `gmod`; the `checks/` and `tests/` scripts ship too (code can't be excluded). `Org` is still `local`. The Python picker is a separate download, see `README.md`.
 - **Not in the spawn menu of the real game?** Check `<sbox>/config/workshop-addons.json`: `facepunch.sandbox.<id>` = `false` means the user switched the addon off (main menu > Sandbox > Addons > tick); a missing entry means on. It applies the next time they host. Then the loader still has to be spawned once per game (Entities tab > GMod Compat); until then the slots are `Developer` entities, which the real game hides but the editor shows.
 - Untested: whether the editor (which also loads enabled Workshop addons) gets duplicate script types when the published copy is enabled next to this project.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+Rules:
+- When graphify-out/graph.json exists, use the graph before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. For a precise structural lookup, run a terse `file:line` command — `graphify def NAME`, `graphify callers NAME` / `graphify callees NAME` (add `--depth 3` for callers of callers), `graphify chain FROM TO`, `graphify importers FILE`, `graphify tests NAME`, or `graphify outline FILE`; `callers` already cross-checks with rg, so do not grep again to confirm. Use `graphify query "<question>"` for a broad question about how a feature spans files. Read raw files only for the lines these commands point to. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
