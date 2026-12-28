@@ -34,7 +34,7 @@ Use your Garry's Mod Workshop weapons and entities in s&box Sandbox. You need tw
 4. Your weapons are in the spawn menu's **Weapons** tab under **GMod addons**, in one folder per addon. Entities are in the **Entities** tab.
 
 ### Adding, updating or removing addons later
-Close s&box, run the picker, tick or untick addons and click **Apply changes**. If an addon says **needs updating** (after an addon update or a new picker version), **Apply changes** updates it. To get a new picker version, download the `.exe` or the ZIP again.
+Close s&box, run the picker, tick or untick addons and click **Apply changes**. If an addon says **needs updating** (after an addon update or a new picker version), **Apply changes** updates it. To get a new picker version, download the `.exe` or the ZIP again. An addon you unsubscribed from on the Workshop stays installed until you untick it.
 
 ### Playing with friends
 Everyone needs GMod Compat from the Workshop. Only the host needs the picker, and only the host spawns the loader. To see the real gun models, a friend also needs Garry's Mod with the same addons; otherwise they see a similar Sandbox gun.

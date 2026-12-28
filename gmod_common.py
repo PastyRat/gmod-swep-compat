@@ -148,8 +148,9 @@ def normalize_workshop_dir(path):
     return None
 
 
-def find_paths(settings=None):
-    """Returns (gmod_dir, [workshop content dirs]). Hand-picked folders win over detected ones."""
+def find_paths(settings=None, folders_button=True):
+    """Returns (gmod_dir, [workshop content dirs]). Hand-picked folders win over detected ones.
+    folders_button: whether the caller has the map picker's 'Folders…' button for its error messages to name."""
     settings = settings or load_settings()
     auto_gmod, auto_ws = auto_detect_paths()
 
@@ -158,10 +159,13 @@ def find_paths(settings=None):
         gmod_dir = normalize_gmod_dir(settings["gmod_dir"])
         if gmod_dir is None:
             raise RuntimeError(f"The Garry's Mod folder you chose doesn't look right:\n{settings['gmod_dir']}\n\n"
-                               "Click 'Folders…' and choose the GarrysMod folder (the one containing 'garrysmod').")
+                               + ("Click 'Folders…' and choose the GarrysMod folder (the one containing 'garrysmod')."
+                                  if folders_button else
+                                  "It was chosen in the map picker: choose it again there, or delete the file\n" + SETTINGS_FILE))
     if gmod_dir is None:
         raise RuntimeError("Couldn't find Garry's Mod automatically.\n\n"
-                           "Click 'Folders…' and choose your GarrysMod folder.")
+                           + ("Click 'Folders…' and choose your GarrysMod folder." if folders_button else
+                              "Install it through Steam, start it once and try again."))
 
     if settings["workshop_dirs"]:
         workshop_dirs = [d for d in (normalize_workshop_dir(p) for p in settings["workshop_dirs"]) if d]

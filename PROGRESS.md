@@ -40,8 +40,12 @@ A Workshop user reported this; which cause they had is **not confirmed**. Three 
 - **An addon in two Steam libraries** (GMod was moved) raised in `fill()` and ended `poll()`, so the window never updated again. `workshop_files` now gives each id once (newest file, GMod's own library on a tie), and an error in `poll()` is logged and doesn't stop it.
 - **Leftover s&box folder:** `find_sbox_dir` took the first `steamapps/common/sbox`, or a stale `FACEPUNCH_ENGINE`. It now goes by Steam's `appmanifest_590830.acf`. The log shows "Writing to:" and the Workshop folders. Users who had this must apply their addons once more.
 - **One addon that failed** stopped the rest and all removals: `add_addons( failed=[] )` goes on, and removals come first.
-- **Still open:** the "Couldn't find Garry's Mod" error names a Folders button only the map picker has; an installed addon whose download is gone or unreadable isn't listed, and the next Apply removes it.
-- Tests: `tests/test_picker.py`; unit tests 97/97. `test_loader.py` not rerun (editor closed; the packaging itself did not change). The new `.exe` is built (starts, lists the addons, shows the folders) but not yet on the Releases page.
+- **Found by a code review of the above, fixed the same day:**
+  - An installed addon whose download was missing or unreadable during a scan (Steam replacing it) wasn't listed, and the next Apply removed it. It is listed now ("download not found, untick to remove") and stays until unticked, also after unsubscribing.
+  - After a Workshop update our hard link in GMod's `cache/workshop` could keep the old models. `mount_link` replaces it when size and time show it is the file we linked (`mount_stamp` in the manifest). Which way Steam replaces these files wasn't seen; both work. A link that already went stale under an older picker, with the addon translated again since, can't be proven ours and stays: delete `<id>.gma` there by hand and apply again.
+  - A failed update could leave an addon half deleted: `put_in_place` moves the old folder aside and puts it back.
+  - The addon picker's "Couldn't find Garry's Mod" no longer names the map picker's Folders button, and the log says when `FACEPUNCH_ENGINE` isn't used. **Still open:** the addon picker has no way to choose the GMod folder by hand.
+- Tests: `tests/test_picker.py`, `tests/test_mount_link.py`; unit tests 106/106. `test_loader.py` not rerun (editor closed). The new `.exe` is built but not yet on the Releases page.
 
 ## Real-game testing by the user
 The user tests most changes in the published game with friends (said on 2026-12-24); the M9K reload bug was found by playing. Which weapons, how many guests, and what guests see was not written down, so "not tested" elsewhere in this file means "not covered by the editor checks", not "never played". Add what the user reports here, with the date.

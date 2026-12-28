@@ -134,8 +134,9 @@ def csx_name(rel):
 # ---------------------------------------------------------------------------
 
 def workshop_files(workshop_dirs):
-    """Yields (workshop id, path of its .gma / legacy .bin), each id once: the newest download, from the first
-    folder that has it. Two Steam libraries can hold the same addon after GMod was moved."""
+    """Yields (workshop id, path of its .gma / legacy .bin), each id once: the newest download in any of
+    the folders; if two are equally new, the earlier folder's. Two Steam libraries can hold the same addon after
+    GMod was moved."""
     found = {}                                         # id -> (modified, path)
     for wdir in workshop_dirs:
         try:
@@ -308,6 +309,26 @@ def run_shared(files):
             f["realm"] = "shared" if server and client else "server" if server else "client"
 
 
+def put_in_place(new_dir, out_dir):
+    """Replaces out_dir by new_dir. If that fails (a file in it is open, say), out_dir is as it was before."""
+    old_dir = out_dir + ".old"
+    if os.path.isdir(old_dir):                         # left by a run that was stopped half way
+        if os.path.isdir(out_dir):
+            shutil.rmtree(old_dir, ignore_errors=True)
+        else:
+            os.replace(old_dir, out_dir)
+    replacing = os.path.isdir(out_dir)
+    if replacing:
+        os.replace(out_dir, old_dir)
+    try:
+        os.replace(new_dir, out_dir)
+    except BaseException:
+        if replacing:
+            os.replace(old_dir, out_dir)
+        raise
+    shutil.rmtree(old_dir, ignore_errors=True)
+
+
 def package_addon(wid, path, data_dir=None, log=print, cancel=None):
     """Translates the Lua of one Workshop addon into <data>/gmodcompat/addons/<wid>/ and returns its
     manifest entry. Files that don't translate are listed in 'errors'; the rest still work."""
@@ -387,8 +408,7 @@ def package_addon(wid, path, data_dir=None, log=print, cancel=None):
         if events:
             with open(os.path.join(tmp_dir, "vm_events.txt"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(events)
-        shutil.rmtree(out_dir, ignore_errors=True)
-        os.replace(tmp_dir, out_dir)
+        put_in_place(tmp_dir, out_dir)
     except BaseException:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
@@ -412,11 +432,35 @@ def is_current(entry, path):
             and entry.get("source_mtime") == int(st.st_mtime))
 
 
+def _stamp(path):
+    st = os.stat(path)
+    return [st.st_size, int(st.st_mtime)]
+
+
+def _is_our_link(entry, link):
+    """True if link is still the file we once linked there. When Steam replaces a download, our link keeps the old
+    file; its size and time then show that it is ours, and not one GMod put there since."""
+    if entry.get("mount_link") != link:
+        return False
+    ours = entry.get("mount_stamp") or [entry.get("source_size"), entry.get("source_mtime")]
+    return _stamp(link) == ours
+
+
+def stale_link(entry):
+    """True if our link in GMod's cache still holds the addon's previous version."""
+    link, src = entry.get("mount_link"), entry.get("source") or ""
+    try:
+        return bool(link) and not os.path.samefile(link, src) and _is_our_link(entry, link)
+    except OSError:
+        return False
+
+
 def mount_link(entry, gmod_dir, log=print):
     """The s&box GMod mount reads addon content (models, materials, sounds) only from GMod's own
     garrysmod/cache/workshop/*.gma, where GMod unpacks old-style (legacy .bin) Workshop items. A newer
     item is a plain .gma under steamapps/workshop/content/4000/<id>/, which the mount never sees, so we
-    hard-link it there as <id>.gma (no copy). The link is recorded in the entry and removed with it."""
+    hard-link it there as <id>.gma (no copy). The link is recorded in the entry and removed with it. A link of
+    ours to the version before an update is replaced."""
     src = entry.get("source") or ""
     if not gmod_dir or not src.lower().endswith(".gma") or not entry["id"].isdigit():
         return
@@ -425,12 +469,17 @@ def mount_link(entry, gmod_dir, log=print):
     try:
         if os.path.exists(link):
             if os.path.samefile(link, src):
-                entry["mount_link"] = link
-            return                                   # GMod's own file (or someone else's): never touch it
+                entry["mount_link"], entry["mount_stamp"] = link, _stamp(link)
+                return
+            if not _is_our_link(entry, link):
+                return                               # GMod's own file (or someone else's): never touch it
         if not os.path.isdir(cache):
             return
-        os.link(src, link)
-        entry["mount_link"] = link
+        with new_file(link) as tmp:                  # the old link stays if the new one can't be made
+            if os.path.exists(tmp):
+                os.remove(tmp)                       # left by a run that was stopped half way
+            os.link(src, tmp)
+        entry["mount_link"], entry["mount_stamp"] = link, _stamp(link)
         log(f"{entry['id']}: linked into GMod's cache/workshop so the s&box mount can load its models")
     except OSError as e:
         log(f"{entry['id']}: could not link into GMod's cache/workshop ({e}); its models won't load")
@@ -442,8 +491,8 @@ def unlink_mount(entry):
     if not link or not link.lower().endswith(".gma"):
         return
     try:
-        # Only the hard link we made: it must still be the same file as the Workshop .gma.
-        if os.path.exists(link) and os.path.exists(src) and os.path.samefile(link, src):
+        # Only the hard link we made: still the same file as the Workshop .gma, or as that was when we linked it.
+        if os.path.exists(link) and ((os.path.exists(src) and os.path.samefile(link, src)) or _is_our_link(entry, link)):
             os.remove(link)
     except OSError:
         pass
@@ -466,6 +515,7 @@ def add_addons(wids, workshop_dirs, data_dir=None, log=print, cancel=None, force
         old = next((a for a in manifest["addons"] if a["id"] == wid), None)
         if old and not force and is_current(old, path):
             old["enabled"] = True
+            old["source"] = path
             mount_link(old, gmod_dir, log)
             log(f"{wid}: already up to date")
             continue
@@ -481,6 +531,7 @@ def add_addons(wids, workshop_dirs, data_dir=None, log=print, cancel=None, force
             continue
         if old and old.get("mount_link"):
             entry["mount_link"] = old["mount_link"]
+            entry["mount_stamp"] = old.get("mount_stamp") or [old.get("source_size"), old.get("source_mtime")]
         mount_link(entry, gmod_dir, log)
         manifest["addons"] = [a for a in manifest["addons"] if a["id"] != wid] + [entry]
         save_manifest(manifest, data_dir)
@@ -495,6 +546,7 @@ def remove_addons(wids, data_dir=None, log=print):
         target = os.path.realpath(os.path.join(root, wid))
         if wid.isdigit() and os.path.dirname(target) == root:   # only ever inside our own folder
             shutil.rmtree(target, ignore_errors=True)
+            shutil.rmtree(target + ".old", ignore_errors=True)
         for a in manifest["addons"]:
             if a["id"] == wid:
                 unlink_mount(a)
@@ -597,8 +649,7 @@ def package_gmod_base(gmod_dir, data_dir=None, log=print):
                 f.write(source)
             files.append({"lua": path, "csx": path[:-4] + (".server.csx" if realm == "server" else ".csx"), "chunk": chunk,
                           "realm": realm, "run": run, "order": order, "kind": kind, "bytes": len(source)})
-        shutil.rmtree(out_dir, ignore_errors=True)
-        os.replace(tmp_dir, out_dir)
+        put_in_place(tmp_dir, out_dir)
     except BaseException:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
@@ -638,7 +689,7 @@ def main(argv=None):
     if args.command == "remove":
         remove_addons(args.ids, args.data)
         return 0
-    gmod_dir, workshop_dirs = find_paths()
+    gmod_dir, workshop_dirs = find_paths(folders_button=False)
     if args.command == "list":
         for a in scan_workshop(workshop_dirs):
             print(f"{a['id']:>12}  {a['lua']:5} lua files  {a['title']}")

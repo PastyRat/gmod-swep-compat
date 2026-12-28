@@ -124,6 +124,15 @@ class SteamFolders(TempCase):
         dirs = [self.folder(lib, "steamapps", "workshop", "content", "4000") for lib in ("two", "one")]
         self.assertEqual(gc.find_paths({"gmod_dir": "", "workshop_dirs": []}), (gmod, dirs))
 
+    def test_only_the_map_picker_is_told_about_its_button(self):
+        for chosen in ("", self.path("nowhere")):
+            settings = {"gmod_dir": chosen, "workshop_dirs": []}
+            with self.assertRaisesRegex(RuntimeError, "Folders"):
+                gc.find_paths(settings)
+            with self.assertRaises(RuntimeError) as e:
+                gc.find_paths(settings, folders_button=False)
+            self.assertNotIn("Folders", str(e.exception))
+
 
 class OneFails(TempCase):
     def setUp(self):
@@ -158,10 +167,64 @@ class OneFails(TempCase):
                 ga.add_addons(["1"], [self.path("w")], self.data, log=quiet, failed=[])
 
 
+class FailedUpdate(TempCase):
+    """An update that can't be put in place leaves the installed version whole."""
+
+    def setUp(self):
+        super().setUp()
+        self.out, self.new = self.folder("addons", "1"), self.folder("addons", "1.new")
+        for folder, text in ((self.out, "old"), (self.new, "new")):
+            for name in ("a.csx", "b.csx"):
+                with open(os.path.join(folder, name), "w") as f:
+                    f.write(text)
+
+    def read(self):
+        texts = []
+        for name in sorted(os.listdir(self.out)):
+            with open(os.path.join(self.out, name)) as f:
+                texts.append(f.read())
+        return texts
+
+    def test_replaces(self):
+        ga.put_in_place(self.new, self.out)
+        self.assertEqual(self.read(), ["new", "new"])
+        self.assertEqual(os.listdir(self.path("addons")), ["1"])
+
+    @unittest.skipUnless(os.name == "nt", "an open file only blocks this on Windows")
+    def test_open_file(self):
+        with open(os.path.join(self.out, "b.csx")):
+            with self.assertRaises(OSError):
+                ga.put_in_place(self.new, self.out)
+        self.assertEqual(self.read(), ["old", "old"])
+        ga.put_in_place(self.new, self.out)
+        self.assertEqual(self.read(), ["new", "new"])
+
+    def test_new_folder_cannot_be_moved(self):
+        real = os.replace
+
+        def replace(a, b):
+            if a == self.new:
+                raise PermissionError("no")
+            real(a, b)
+        with mock.patch.object(ga.os, "replace", replace):
+            with self.assertRaises(PermissionError):
+                ga.put_in_place(self.new, self.out)
+        self.assertEqual(self.read(), ["old", "old"])
+
+    def test_after_a_run_that_was_stopped_half_way(self):
+        os.replace(self.out, self.out + ".old")
+        ga.put_in_place(self.new, self.out)
+        self.assertEqual(self.read(), ["new", "new"])
+        self.assertEqual(os.listdir(self.path("addons")), ["1"])
+
+
 class Window(TempCase):
     def open(self):
-        self.patch(picker, "find_paths", lambda: (None, [self.path("a"), self.path("b")]))
-        self.patch(picker, "sandbox_data_dir", lambda: self.path("data"))
+        self.patch(picker, "find_paths", lambda **_: (None, [self.path("a"), self.path("b")]))
+        self.patch(picker, "sandbox_data_dir", lambda *_: self.path("data"))
+        return self.window()
+
+    def window(self):
         try:
             app = picker.App()
         except tkinter.TclError as e:
@@ -194,6 +257,37 @@ class Window(TempCase):
         app.refresh()
         self.wait(app)
         self.assertEqual(set(app.tree.get_children()), {"1", "2"})
+
+    def test_installed_addon_without_a_download_stays_until_unticked(self):
+        file = self.addon("a", "1")
+        self.addon("a", "2")
+        data = self.path("data")
+        ga.add_addons(["1"], [self.path("a")], data, log=quiet)
+        os.remove(file)                                # Steam is replacing it
+        app = self.open()
+        self.assertEqual(set(app.tree.get_children()), {"1", "2"})
+        self.assertEqual(app.tree.set("1", "status"), "installed")
+        self.assertIn("stay installed", self.text(app))
+        app.toggle("2")
+        app.apply()
+        self.wait(app)
+        self.assertEqual([a["id"] for a in ga.load_manifest(data)["addons"]], ["1", "2"])
+        self.assertTrue(os.path.isdir(os.path.join(ga.root_dir(data), "addons", "1")))
+        self.assertNotIn("addon(s) failed", self.text(app))
+        app.toggle("1")
+        app.apply()
+        self.wait(app)
+        self.assertEqual([a["id"] for a in ga.load_manifest(data)["addons"]], ["2"])
+        self.assertEqual(app.tree.get_children(), ("2",))
+
+    def test_says_when_the_environment_variable_is_not_used(self):
+        self.patch(picker, "sandbox_data_dir", lambda sbox=None: os.path.join(sbox or self.path("real"), "data"))
+        self.patch(picker, "find_paths", lambda **_: (None, []))
+        with mock.patch.dict(os.environ, {"FACEPUNCH_ENGINE": self.path("left")}):
+            app = self.window()
+            self.assertIn("isn't used", self.text(app))
+        with mock.patch.dict(os.environ, {"FACEPUNCH_ENGINE": self.path("real")}):
+            self.assertNotIn("isn't used", self.text(self.window()))
 
     def test_an_error_does_not_stop_the_window(self):
         self.addon("a", "1")

@@ -11,6 +11,7 @@ garrysmod/cache/workshop folder: addons that aren't there get a hard link in it 
 removed again with the addon. The Workshop folders are never changed.
 """
 
+import os
 import queue
 import threading
 import tkinter as tk
@@ -104,14 +105,26 @@ class App(tk.Tk):
     def refresh(self):
         def work():
             try:
-                _gmod, ws = find_paths()
+                _gmod, ws = find_paths(folders_button=False)
                 self.data_dir = sandbox_data_dir()
+                chosen = os.environ.get("FACEPUNCH_ENGINE")
+                if chosen and os.path.normcase(os.path.normpath(sandbox_data_dir(chosen))) != os.path.normcase(os.path.normpath(self.data_dir)):
+                    self.say(f"FACEPUNCH_ENGINE is set to {chosen}, but isn't used: Steam doesn't have s&box installed there.")
                 self.say(f"Writing to: {gmod_addons.root_dir(self.data_dir)}")
                 self.say("Reading your Workshop addons from: " + ("; ".join(ws) or "no Workshop folder found"))
                 addons = gmod_addons.scan_workshop(ws)
                 installed = {a["id"]: a for a in gmod_addons.load_manifest(self.data_dir)["addons"]
                              if a["id"] != gmod_addons.BASE_ID}
                 self.say(f"{len(addons)} addons with Lua found.")
+                # Installed addons whose download is gone or can't be read now (Steam may be replacing it): still
+                # listed, so they stay installed until they are unticked.
+                found = {a["id"] for a in addons}
+                missing = [{"id": i, "title": e["title"], "path": None, "lua": len(e["files"]), "size": 0}
+                           for i, e in installed.items() if i not in found]
+                if missing:
+                    self.say(f"{len(missing)} installed addon(s) have no readable download at the moment. They stay installed "
+                             "unless you untick them: " + ", ".join(a["title"] for a in missing))
+                addons += missing
                 self.q.put(("scanned", (addons, installed)))
             except Exception as e:
                 self.say(f"Error: {e}")
@@ -120,14 +133,14 @@ class App(tk.Tk):
 
     def apply(self):
         todo_add = [a for a in self.addons if self.want.get(a["id"]) and not self.is_current(a)]
-        todo_off = [i for i, e in self.installed.items() if not self.want.get(i, False)]
+        todo_off = [i for i, e in self.installed.items() if not self.want.get(i, True)]
         if not todo_add and not todo_off:
             messagebox.showinfo("Nothing to do", "Tick the addons you want, then Apply.")
             return
 
         def work():
             try:
-                gmod, ws = find_paths()
+                gmod, ws = find_paths(folders_button=False)
                 failed = []
                 if todo_off:
                     gmod_addons.remove_addons(todo_off, self.data_dir, log=self.say)
@@ -144,7 +157,9 @@ class App(tk.Tk):
 
     def is_current(self, a):
         e = self.installed.get(a["id"])
-        return bool(e) and gmod_addons.is_current(e, a["path"]) and e["enabled"]
+        if not e or not e["enabled"]:
+            return False
+        return a["path"] is None or (gmod_addons.is_current(e, a["path"]) and not gmod_addons.stale_link(e))
 
     def status(self, a):
         e = self.installed.get(a["id"])
@@ -169,6 +184,8 @@ class App(tk.Tk):
                     bits.append(f"{len(e['errors'])} file(s) failed to translate")
                 if e["warnings"]:
                     bits.append("uses " + ", ".join(e["warnings"]))
+                if a["path"] is None:
+                    bits.insert(0, "download not found, untick to remove")
                 notes = "⚠ " + "; ".join(bits) if bits else "✓"
             self.tree.insert("", "end", iid=a["id"], values=(TICK if self.want.get(a["id"]) else UNTICK,
                              a["title"], a["id"], a["lua"], self.status(a), notes))
